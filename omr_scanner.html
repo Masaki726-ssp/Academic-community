@@ -1,0 +1,3086 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ระบบตรวจข้อสอบและสร้างกระดาษคำตอบอัจฉริยะ (OMR Scanner)</title>
+
+  <!-- Google Fonts: Prompt (หัวข้อ) และ Sarabun (เนื้อหา/กระดาษคำตอบ) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@400;500;600;700&family=Sarabun:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Sarabun', 'sans-serif'],
+            display: ['Prompt', 'sans-serif']
+          },
+          colors: {
+            crimson: {
+              50: '#FEF2F2',
+              100: '#FEE2E2',
+              200: '#FECACA',
+              600: '#DC2626',
+              700: '#B91C1C',
+              800: '#991B1B',
+              900: '#7F1D1D'
+            },
+            gold: {
+              50: '#FFFBEB',
+              100: '#FEF3C7',
+              200: '#FDE68A',
+              400: '#FACC15',
+              500: '#EAB308',
+              600: '#CA8A04'
+            }
+          }
+        }
+      }
+    };
+  </script>
+
+  <!-- Font Awesome 6 -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" />
+  <!-- SweetAlert2 -->
+  <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+  <!-- PDF.js สำหรับอ่านข้อความจากไฟล์ PDF บนเบราว์เซอร์ -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <!-- Mammoth.js สำหรับอ่านข้อความจากไฟล์ DOCX บนเบราว์เซอร์ -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
+  <!-- jsPDF สำหรับดาวน์โหลดกระดาษคำตอบเป็นไฟล์ PDF -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <!-- Chart.js สำหรับกราฟวิเคราะห์ข้อสอบรายข้อ -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <!-- SheetJS (XLSX) สำหรับส่งออกไฟล์ Excel -->
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+
+  <style>
+    body {
+      font-family: 'Sarabun', sans-serif;
+      background-color: #F8FAFC;
+      color: #1E293B;
+    }
+    h1, h2, h3, h4, .font-display {
+      font-family: 'Prompt', sans-serif;
+    }
+
+    .tab-btn {
+      transition: all 0.2s ease;
+    }
+    .tab-btn.active {
+      background: linear-gradient(135deg, #991B1B 0%, #B91C1C 100%);
+      color: #FEF08A;
+      box-shadow: 0 4px 12px rgba(153, 27, 27, 0.25);
+    }
+
+    .key-bubble {
+      width: 30px;
+      height: 30px;
+      border-radius: 9999px;
+      border: 1.5px solid #CBD5E1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      background: #FFFFFF;
+      color: #475569;
+      user-select: none;
+    }
+    .key-bubble:hover {
+      border-color: #B91C1C;
+      color: #991B1B;
+      background: #FEF2F2;
+    }
+    .key-bubble.selected {
+      background: #991B1B;
+      border-color: #991B1B;
+      color: #FEF08A;
+      box-shadow: 0 2px 6px rgba(153, 27, 27, 0.35);
+      transform: scale(1.06);
+    }
+
+    /* กรอบ Viewfinder ของกล้องสแกน OMR พร้อม Canvas วาดจุดล็อก 4 มุมแบบเรียลไทม์ */
+    .scanner-container {
+      position: relative;
+      width: 100%;
+      background: #0F172A;
+      border-radius: 1rem;
+      overflow: hidden;
+      aspect-ratio: 3 / 4;
+      max-height: 70vh;
+    }
+    .scanner-container video,
+    .scanner-container canvas#liveOverlayCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    .scanner-container canvas#liveOverlayCanvas {
+      pointer-events: none;
+      z-index: 10;
+    }
+    .viewfinder-overlay {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 15;
+    }
+    .viewfinder-frame {
+      position: relative;
+      width: 84%;
+      aspect-ratio: 210 / 297;
+      max-height: 88%;
+      border: 2px dashed rgba(250, 204, 21, 0.75);
+      box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.38);
+      border-radius: 6px;
+      transition: border-color 0.2s ease;
+    }
+    .viewfinder-frame.locked {
+      border-color: #22C55E;
+      border-style: solid;
+      border-width: 3px;
+    }
+    .vf-corner {
+      position: absolute;
+      width: 30px;
+      height: 30px;
+      border: 4px solid #FACC15;
+      background: rgba(250, 204, 21, 0.16);
+      transition: all 0.2s ease;
+    }
+    .vf-corner.detected {
+      border-color: #22C55E;
+      background: rgba(34, 197, 94, 0.32);
+    }
+    .vf-tl { top: -4px; left: -4px; border-right: 0; border-bottom: 0; }
+    .vf-tr { top: -4px; right: -4px; border-left: 0; border-bottom: 0; }
+    .vf-bl { bottom: -4px; left: -4px; border-right: 0; border-top: 0; }
+    .vf-br { bottom: -4px; right: -4px; border-left: 0; border-top: 0; }
+
+    .sheet-preview-wrapper {
+      background: #E2E8F0;
+      padding: 16px;
+      border-radius: 12px;
+      display: flex;
+      justify-content: center;
+      overflow-x: auto;
+    }
+    #omrSheetMount svg {
+      background: #FFFFFF;
+      box-shadow: 0 10px 30px rgba(15, 23, 42, 0.18);
+      max-width: 100%;
+      height: auto;
+      display: block;
+    }
+
+    @media print {
+      @page {
+        margin: 0;
+        size: auto;
+      }
+      body {
+        background: #FFFFFF !important;
+        margin: 0 !important;
+        padding: 0 !important;
+      }
+      body * {
+        visibility: hidden;
+      }
+      #printArea, #printArea * {
+        visibility: visible;
+      }
+      #printArea {
+        position: fixed;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+        display: flex !important;
+        align-items: flex-start;
+        justify-content: center;
+        background: #FFFFFF !important;
+        padding: 0 !important;
+        margin: 0 !important;
+        box-shadow: none !important;
+      }
+      #printArea svg {
+        box-shadow: none !important;
+        max-width: none !important;
+      }
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- ==================== แถบส่วนหัว (Header) ==================== -->
+  <header class="bg-gradient-to-r from-crimson-900 via-crimson-800 to-crimson-700 text-white shadow-lg border-b-4 border-gold-400">
+    <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <img id="headerLogo" src="" alt="Logo" class="w-12 h-12 rounded-full bg-white p-0.5 object-contain border-2 border-gold-400 shadow" />
+        <div>
+          <h1 class="text-lg md:text-xl font-bold tracking-tight text-white leading-tight">
+            ระบบตรวจข้อสอบและสร้างกระดาษคำตอบอัจฉริยะ
+          </h1>
+          <p class="text-xs md:text-sm text-gold-200 font-light">
+            OMR Scanner Web App • ฝ่ายวิชาการและการวัดประเมินผล
+          </p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2 text-xs">
+        <span id="dbStatusBadge" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-crimson-900/70 border border-gold-400/50 text-gold-100">
+          <i class="fa-solid fa-circle-notch fa-spin text-gold-400"></i> กำลังเชื่อมต่อฐานข้อมูล...
+        </span>
+        <button onclick="openStudentsModal()" class="px-3 py-1.5 rounded-lg bg-gold-400 hover:bg-gold-500 text-crimson-900 font-semibold shadow-sm transition flex items-center gap-1.5">
+          <i class="fa-solid fa-users"></i>
+          <span class="hidden sm:inline">รายชื่อนักเรียน</span>
+          <span id="studentCountBadge" class="bg-crimson-800 text-gold-200 px-1.5 py-0.5 rounded-full text-[11px]">0</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- ==================== แถบเมนู 4 แท็บหลัก ==================== -->
+  <nav class="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-sm">
+    <div class="max-w-7xl mx-auto px-3 py-2 flex gap-2 overflow-x-auto no-scrollbar">
+      <button id="tabBtn-exams" onclick="switchTab('exams')" class="tab-btn active flex-shrink-0 px-4 py-2.5 rounded-xl font-display text-sm font-semibold flex items-center gap-2 text-slate-700 hover:bg-crimson-50">
+        <i class="fa-solid fa-file-signature"></i>
+        <span>1. จัดการชุดข้อสอบ &amp; เฉลย</span>
+      </button>
+      <button id="tabBtn-designer" onclick="switchTab('designer')" class="tab-btn flex-shrink-0 px-4 py-2.5 rounded-xl font-display text-sm font-semibold flex items-center gap-2 text-slate-700 hover:bg-crimson-50">
+        <i class="fa-solid fa-print"></i>
+        <span>2. ออกแบบกระดาษคำตอบ</span>
+      </button>
+      <button id="tabBtn-scanner" onclick="switchTab('scanner')" class="tab-btn flex-shrink-0 px-4 py-2.5 rounded-xl font-display text-sm font-semibold flex items-center gap-2 text-slate-700 hover:bg-crimson-50">
+        <i class="fa-solid fa-camera"></i>
+        <span>3. สแกนตรวจข้อสอบ (OMR)</span>
+      </button>
+      <button id="tabBtn-dashboard" onclick="switchTab('dashboard')" class="tab-btn flex-shrink-0 px-4 py-2.5 rounded-xl font-display text-sm font-semibold flex items-center gap-2 text-slate-700 hover:bg-crimson-50">
+        <i class="fa-solid fa-chart-column"></i>
+        <span>4. สรุปคะแนน &amp; วิเคราะห์ข้อสอบ</span>
+      </button>
+    </div>
+  </nav>
+
+  <!-- ==================== พื้นที่เนื้อหาหลัก ==================== -->
+  <main class="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-4 py-5 space-y-6">
+
+    <!-- ================================================================ -->
+    <!-- แท็บที่ 1: จัดการชุดข้อสอบ & นำเข้าเฉลยอัตโนมัติ (Smart Import) -->
+    <!-- ================================================================ -->
+    <section id="tab-exams" class="tab-panel space-y-5">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+
+        <div class="lg:col-span-8 space-y-5">
+          <div class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+            <div class="bg-gradient-to-r from-crimson-800 to-crimson-700 px-5 py-3 flex items-center justify-between">
+              <h2 class="text-white font-semibold text-base flex items-center gap-2">
+                <i class="fa-solid fa-sliders text-gold-400"></i>
+                <span id="examFormHeading">สร้างชุดข้อสอบใหม่</span>
+              </h2>
+              <button onclick="resetExamForm()" class="text-xs px-3 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-gold-200 transition">
+                <i class="fa-solid fa-plus mr-1"></i>ล้างฟอร์ม / สร้างใหม่
+              </button>
+            </div>
+
+            <div class="p-5 space-y-4">
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label class="block text-xs font-semibold text-slate-600 mb-1">รหัสชุดข้อสอบ (Exam ID)</label>
+                  <input id="examIdInput" type="text" placeholder="สร้างอัตโนมัติเมื่อบันทึก" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-slate-50 focus:ring-2 focus:ring-crimson-600 focus:border-crimson-600 outline-none" />
+                </div>
+                <div class="sm:col-span-2">
+                  <label class="block text-xs font-semibold text-slate-600 mb-1">ชื่อชุดข้อสอบ / หัวข้อการสอบ <span class="text-crimson-600">*</span></label>
+                  <input id="examTitleInput" type="text" placeholder="เช่น แบบทดสอบโครงการสังคมวิชาการ ประจำปี 2569" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:ring-2 focus:ring-crimson-600 focus:border-crimson-600 outline-none" />
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-4 gap-4">
+                <div class="sm:col-span-2">
+                  <label class="block text-xs font-semibold text-slate-600 mb-1">รายวิชา / กลุ่มสาระฯ</label>
+                  <input id="examSubjectInput" type="text" placeholder="เช่น สังคมศึกษา ศาสนา และวัฒนธรรม" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:ring-2 focus:ring-crimson-600 focus:border-crimson-600 outline-none" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-600 mb-1">จำนวนข้อ (1-100)</label>
+                  <input id="examTotalInput" type="number" min="1" max="100" value="40" onchange="handleExamConfigChange()" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:ring-2 focus:ring-crimson-600 outline-none font-semibold" />
+                </div>
+                <div>
+                  <label class="block text-xs font-semibold text-slate-600 mb-1">คะแนนต่อข้อ</label>
+                  <input id="examScorePerItemInput" type="number" min="0.25" step="0.25" value="1" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:ring-2 focus:ring-crimson-600 outline-none font-semibold" />
+                </div>
+              </div>
+
+              <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="text-xs font-semibold text-slate-500 mr-1">จำนวนข้อด่วน:</span>
+                  <button type="button" onclick="setQuickTotal(20)" class="px-2.5 py-1 text-xs rounded-md bg-slate-100 hover:bg-crimson-100 hover:text-crimson-800 font-semibold">20</button>
+                  <button type="button" onclick="setQuickTotal(30)" class="px-2.5 py-1 text-xs rounded-md bg-slate-100 hover:bg-crimson-100 hover:text-crimson-800 font-semibold">30</button>
+                  <button type="button" onclick="setQuickTotal(40)" class="px-2.5 py-1 text-xs rounded-md bg-slate-100 hover:bg-crimson-100 hover:text-crimson-800 font-semibold">40</button>
+                  <button type="button" onclick="setQuickTotal(50)" class="px-2.5 py-1 text-xs rounded-md bg-slate-100 hover:bg-crimson-100 hover:text-crimson-800 font-semibold">50</button>
+                  <button type="button" onclick="setQuickTotal(60)" class="px-2.5 py-1 text-xs rounded-md bg-slate-100 hover:bg-crimson-100 hover:text-crimson-800 font-semibold">60</button>
+                  <button type="button" onclick="setQuickTotal(67)" class="px-2.5 py-1 text-xs rounded-md bg-gold-100 hover:bg-gold-200 text-crimson-900 font-semibold border border-gold-300">67</button>
+                  <button type="button" onclick="setQuickTotal(80)" class="px-2.5 py-1 text-xs rounded-md bg-slate-100 hover:bg-crimson-100 hover:text-crimson-800 font-semibold">80</button>
+                  <button type="button" onclick="setQuickTotal(100)" class="px-2.5 py-1 text-xs rounded-md bg-slate-100 hover:bg-crimson-100 hover:text-crimson-800 font-semibold">100</button>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-3">
+                  <div class="flex items-center gap-1.5">
+                    <label class="text-xs font-semibold text-slate-600">ตัวเลือก:</label>
+                    <select id="examChoicesSelect" onchange="handleExamConfigChange()" class="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white font-semibold">
+                      <option value="4" selected>4 ตัวเลือก</option>
+                      <option value="5">5 ตัวเลือก</option>
+                    </select>
+                  </div>
+                  <div class="flex items-center gap-1.5">
+                    <label class="text-xs font-semibold text-slate-600">อักษร:</label>
+                    <select id="examChoiceStyleSelect" onchange="handleExamConfigChange()" class="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white font-semibold">
+                      <option value="TH" selected>ก ข ค ง (จ)</option>
+                      <option value="EN">A B C D (E)</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- การ์ดอัปโหลดไฟล์ข้อสอบเพื่อตรวจจับเฉลยอัตโนมัติ -->
+          <div class="bg-gradient-to-br from-gold-50 via-white to-crimson-50 rounded-2xl shadow-sm border-2 border-dashed border-gold-400 p-5 space-y-4">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h3 class="font-display font-bold text-crimson-900 text-base flex items-center gap-2">
+                  <i class="fa-solid fa-wand-magic-sparkles text-gold-600"></i>
+                  นำเข้าเฉลยอัตโนมัติจากไฟล์ข้อสอบ (Smart Answer Key Import)
+                </h3>
+                <p class="text-xs text-slate-600 mt-0.5">
+                  รองรับไฟล์ <strong>PDF, DOCX, TXT, CSV</strong> รวมถึงรูปแบบฉบับเฉลยที่มี <code class="bg-white px-1 rounded border">ข้อที่ 1. [EXM-...] ... | เฉลย: ข</code>, <code class="bg-white px-1 rounded border">1. ก</code>, <code class="bg-white px-1 rounded border">ข้อ 1 ตอบ ค</code> หรือ <code class="bg-white px-1 rounded border">*ก.</code>
+                </p>
+              </div>
+              <label class="inline-flex items-center gap-1.5 text-xs text-slate-700 bg-white px-2.5 py-1.5 rounded-lg border border-slate-200 cursor-pointer">
+                <input id="useDriveOcrCheck" type="checkbox" class="rounded text-crimson-700 focus:ring-crimson-600" />
+                <span>ใช้ Google Drive OCR (ไฟล์สแกน)</span>
+              </label>
+            </div>
+
+            <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+              <label class="flex-1 flex items-center justify-center gap-3 px-4 py-4 bg-white hover:bg-gold-50 border border-crimson-200 rounded-xl cursor-pointer transition shadow-sm">
+                <i class="fa-solid fa-cloud-arrow-up text-2xl text-crimson-700"></i>
+                <div class="text-left">
+                  <div class="text-sm font-semibold text-crimson-900">คลิกเลือกไฟล์ข้อสอบ (.pdf, .docx, .txt, .csv)</div>
+                  <div id="uploadedFileName" class="text-xs text-slate-500">ระบบจะอ่านไฟล์และดึงเฉลยเข้าตารางด้านล่างทันที</div>
+                </div>
+                <input id="examFileUpload" type="file" accept=".pdf,.docx,.txt,.csv" class="hidden" onchange="handleAnswerKeyFileUpload(event)" />
+              </label>
+
+              <button type="button" onclick="openPasteTextModal()" class="px-4 py-3 sm:py-4 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-semibold flex items-center justify-center gap-2 transition">
+                <i class="fa-solid fa-paste text-crimson-700"></i>
+                <span>วางข้อความเฉลย</span>
+              </button>
+            </div>
+
+            <div id="importResultBanner" class="hidden rounded-xl p-3 bg-white border border-emerald-200 text-xs text-slate-700 space-y-1"></div>
+          </div>
+
+          <!-- การ์ด Interactive Answer Key Grid -->
+          <div class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+            <div class="px-5 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 class="font-display font-bold text-slate-800 text-sm flex items-center gap-2">
+                  <i class="fa-solid fa-table-cells text-crimson-700"></i>
+                  ตารางตรวจสอบและแก้ไขเฉลย (Interactive Answer Key Grid)
+                </h3>
+                <p id="keyProgressText" class="text-xs text-slate-500">กำหนดเฉลยแล้ว 0 / 40 ข้อ</p>
+              </div>
+              <div class="flex items-center gap-2">
+                <button type="button" onclick="clearAllAnswerKeys()" class="px-3 py-1.5 text-xs rounded-lg border border-slate-300 hover:bg-slate-100 text-slate-600 font-semibold">
+                  <i class="fa-solid fa-eraser mr-1"></i>ล้างเฉลย
+                </button>
+                <button type="button" onclick="saveExamToDatabase()" class="px-4 py-1.5 text-xs rounded-lg bg-crimson-700 hover:bg-crimson-800 text-gold-200 font-bold shadow-sm transition flex items-center gap-1.5">
+                  <i class="fa-solid fa-floppy-disk"></i>
+                  <span>บันทึกชุดข้อสอบลง Google Sheets</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="p-4">
+              <div id="answerKeyGrid" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 max-h-[460px] overflow-y-auto pr-1"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- คอลัมน์ขวา: รายการชุดข้อสอบที่บันทึกไว้ -->
+        <div class="lg:col-span-4 space-y-4">
+          <div class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+            <div class="bg-slate-900 px-4 py-3 flex items-center justify-between">
+              <h3 class="text-gold-300 font-display font-semibold text-sm flex items-center gap-2">
+                <i class="fa-solid fa-folder-open"></i>
+                ชุดข้อสอบในระบบ (<span id="examListCount">0</span>)
+              </h3>
+              <button onclick="refreshInitialData()" class="text-xs text-slate-300 hover:text-white" title="รีเฟรชข้อมูล">
+                <i class="fa-solid fa-rotate"></i>
+              </button>
+            </div>
+            <div id="savedExamsList" class="divide-y divide-slate-100 max-h-[760px] overflow-y-auto">
+              <div class="p-6 text-center text-sm text-slate-400">กำลังโหลดรายการชุดข้อสอบ...</div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- แท็บที่ 2: ออกแบบและพิมพ์กระดาษคำตอบ (OMR Answer Sheet Designer) -->
+    <!-- ================================================================ -->
+    <section id="tab-designer" class="tab-panel hidden space-y-5">
+      <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+          <div>
+            <h2 class="font-display font-bold text-crimson-900 text-lg flex items-center gap-2">
+              <i class="fa-solid fa-sheet-plastic text-gold-600"></i>
+              ออกแบบและพิมพ์กระดาษคำตอบมาตรฐาน OMR
+            </h2>
+            <p class="text-xs text-slate-500">
+              สร้างพิกัดสัมพัทธ์ (Normalized Coordinates) อ้างอิงจุดมาร์กมุมกระดาษ 4 มุม ให้ตรงกับเครื่องสแกน 100%
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button onclick="printOMRSheet()" class="px-4 py-2 rounded-xl bg-crimson-700 hover:bg-crimson-800 text-gold-200 text-sm font-semibold shadow-sm transition flex items-center gap-2">
+              <i class="fa-solid fa-print"></i>
+              <span>สั่งพิมพ์กระดาษคำตอบ</span>
+            </button>
+            <button onclick="downloadOMRSheetPDF()" class="px-4 py-2 rounded-xl bg-gold-400 hover:bg-gold-500 text-crimson-900 text-sm font-bold shadow-sm transition flex items-center gap-2">
+              <i class="fa-solid fa-file-pdf"></i>
+              <span>ดาวน์โหลด PDF</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">เลือกชุดข้อสอบ</label>
+            <select id="designerExamSelect" onchange="renderOMRSheetPreview()" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white font-semibold"></select>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">ขนาดกระดาษ</label>
+            <select id="designerPaperSize" onchange="renderOMRSheetPreview()" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white font-semibold">
+              <option value="A4">A4 เต็มแผ่น (210 × 297 มม.)</option>
+              <option value="A5">ครึ่ง A4 / A5 (148 × 210 มม.)</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">ชื่อโรงเรียน / หน่วยงาน</label>
+            <input id="designerOrgName" type="text" value="โครงการสังคมวิชาการ (ฝ่ายวิชาการและการวัดประเมินผล)" oninput="renderOMRSheetPreview()" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">คำชี้แจงบนหัวกระดาษ</label>
+            <input id="designerSubtitle" type="text" value="ใช้ดินสอ 2B หรือปากกาสีเข้มฝนให้เต็มวงกลม" oninput="renderOMRSheetPreview()" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg" />
+          </div>
+        </div>
+
+        <div class="sheet-preview-wrapper">
+          <div id="printArea">
+            <div id="omrSheetMount"></div>
+          </div>
+        </div>
+
+        <details class="bg-slate-50 border border-slate-200 rounded-xl p-3">
+          <summary class="cursor-pointer text-xs font-semibold text-slate-700 flex items-center gap-2">
+            <i class="fa-solid fa-crosshairs text-crimson-700"></i>
+            ดูข้อมูลพิกัดสัมพัทธ์ (Normalized Coordinates JSON) เทียบกับจุดมาร์ก 4 มุม
+          </summary>
+          <pre id="coordsJsonPreview" class="mt-2 p-3 bg-slate-900 text-emerald-300 text-[11px] rounded-lg overflow-x-auto max-h-64"></pre>
+        </details>
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- แท็บที่ 3: ระบบเปิดกล้องสแกนตรวจข้อสอบ (Live Camera OMR Scanner) -->
+    <!-- ================================================================ -->
+    <section id="tab-scanner" class="tab-panel hidden space-y-5">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+
+        <!-- ฝั่งซ้าย: กล้อง Viewfinder & ตัวจับจุดสแกน 4 มุมแบบเรียลไทม์ -->
+        <div class="lg:col-span-6 space-y-4">
+          <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h2 class="font-display font-bold text-crimson-900 text-base flex items-center gap-2">
+                <i class="fa-solid fa-expand text-gold-600"></i>
+                กล้องสแกนตรวจข้อสอบ (OMR Live Scanner)
+              </h2>
+              <span id="cvEngineBadge" class="text-[11px] px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold">
+                <i class="fa-solid fa-microchip mr-1"></i>Real-Time 4-Point Tracker
+              </span>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">ชุดข้อสอบที่กำลังตรวจ</label>
+                <select id="scannerExamSelect" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white font-semibold"></select>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">ขนาดกระดาษที่พิมพ์</label>
+                <select id="scannerPaperSize" class="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white font-semibold">
+                  <option value="A4">A4 เต็มแผ่น</option>
+                  <option value="A5">ครึ่ง A4 / A5</option>
+                </select>
+              </div>
+            </div>
+
+            <!-- หน้าจอกล้อง + Canvas วาดเส้นจับจุด 4 มุมแบบสด + กรอบ Viewfinder -->
+            <div class="scanner-container shadow-inner">
+              <video id="cameraVideo" autoplay playsinline muted></video>
+              <canvas id="liveOverlayCanvas"></canvas>
+              <div class="viewfinder-overlay">
+                <div id="viewfinderFrame" class="viewfinder-frame">
+                  <div id="vf-tl" class="vf-corner vf-tl"></div>
+                  <div id="vf-tr" class="vf-corner vf-tr"></div>
+                  <div id="vf-bl" class="vf-corner vf-bl"></div>
+                  <div id="vf-br" class="vf-corner vf-br"></div>
+                  <div class="absolute inset-x-0 bottom-2 text-center px-2">
+                    <span id="liveLockStatus" class="bg-slate-900/85 text-gold-300 text-[11px] font-semibold px-3 py-1 rounded-full shadow">
+                      เล็งจุดสี่เหลี่ยมสีดำ 4 มุมให้อยู่ในกรอบสีเหลือง
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <div id="cameraPlaceholder" class="absolute inset-0 z-20 flex flex-col items-center justify-center text-slate-300 bg-slate-900/92 p-6 text-center">
+                <i class="fa-solid fa-camera text-4xl text-gold-400 mb-3"></i>
+                <p class="font-display font-semibold text-white">เลือกโหมดกล้องเพื่อเริ่มสแกนตรวจข้อสอบ</p>
+                <p class="text-xs text-slate-400 mt-1 max-w-sm">
+                  ใช้ <strong>"เปิดกล้องสด"</strong> สำหรับสแกนอัตโนมัติแบบเรียลไทม์ หรือใช้ <strong>"ถ่ายภาพสแกน (กล้องหลัง)"</strong> หากเปิดบน Google Apps Script บนมือถือ
+                </p>
+              </div>
+            </div>
+
+            <!-- ปุ่มควบคุมกล้องครบ 3 โหมด (Live Camera + Native Camera Capture + Upload) -->
+            <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              <button id="btnStartCamera" onclick="startCamera()" class="px-3 py-2.5 rounded-xl bg-crimson-700 hover:bg-crimson-800 text-gold-200 text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm">
+                <i class="fa-solid fa-video"></i> เปิดกล้องสด
+              </button>
+              <button id="btnCaptureScan" onclick="captureFromCamera()" disabled class="px-3 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm">
+                <i class="fa-solid fa-crosshairs"></i> จับภาพตรวจทันที
+              </button>
+              <button id="btnStopCamera" onclick="stopCamera()" disabled class="px-3 py-2.5 rounded-xl bg-slate-700 hover:bg-slate-800 disabled:bg-slate-300 text-white text-xs font-bold flex items-center justify-center gap-1.5">
+                <i class="fa-solid fa-video-slash"></i> ปิดกล้อง
+              </button>
+
+              <!-- ปุ่มกล้องหลังแบบ Native (ทำงานบน Google Apps Script iframe ได้ 100% ไม่ติด Permission denied) -->
+              <label class="col-span-2 sm:col-span-2 px-3 py-2.5 rounded-xl bg-gold-400 hover:bg-gold-500 text-crimson-900 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shadow-sm">
+                <i class="fa-solid fa-camera-retro"></i> ถ่ายภาพสแกน (กล้องหลัง • รองรับ GAS 100%)
+                <input id="omrNativeCameraInput" type="file" accept="image/*" capture="environment" class="hidden" onchange="handleUploadedOMRImage(event)" />
+              </label>
+              <label class="px-3 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-800 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer">
+                <i class="fa-solid fa-image text-crimson-700"></i> อัปโหลดรูป
+                <input id="omrImageUpload" type="file" accept="image/*" class="hidden" onchange="handleUploadedOMRImage(event)" />
+              </label>
+            </div>
+
+            <!-- แถบปรับความไวการสแกนและการจับจุดอัตโนมัติ -->
+            <div class="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5">
+              <div class="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-slate-200 text-xs">
+                <label class="inline-flex items-center gap-1.5 cursor-pointer font-semibold text-emerald-800">
+                  <input id="autoCaptureCheck" type="checkbox" checked class="rounded text-emerald-600" />
+                  <span>สแกนอัตโนมัติเมื่อล็อกจุดครบ 4 มุม (Auto-Scan)</span>
+                </label>
+                <button type="button" onclick="toggleCameraFacing()" class="text-[11px] px-2 py-0.5 rounded bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 font-semibold">
+                  <i class="fa-solid fa-camera-rotate mr-1"></i>สลับกล้อง
+                </button>
+              </div>
+
+              <div class="flex items-center justify-between text-xs">
+                <label class="font-semibold text-slate-700">เกณฑ์ความเข้มพิกเซลสีดำ (Fill Threshold):</label>
+                <span id="thresholdValLabel" class="font-bold text-crimson-800 bg-gold-100 px-2 py-0.5 rounded">36%</span>
+              </div>
+              <input id="fillThresholdSlider" type="range" min="15" max="70" value="36" oninput="document.getElementById('thresholdValLabel').textContent = this.value + '%'; reprocessLastScanIfAvailable();" class="w-full accent-crimson-700" />
+
+              <div class="flex items-center justify-between text-xs pt-1">
+                <label class="font-semibold text-slate-700">ความไวชดเชยแสง/เงา (Adaptive Offset):</label>
+                <span id="adaptiveOffsetLabel" class="font-bold text-crimson-800 bg-gold-100 px-2 py-0.5 rounded">14</span>
+              </div>
+              <input id="adaptiveOffsetSlider" type="range" min="5" max="30" value="14" oninput="document.getElementById('adaptiveOffsetLabel').textContent = this.value; reprocessLastScanIfAvailable();" class="w-full accent-crimson-700" />
+
+              <div class="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
+                <label class="inline-flex items-center gap-1.5 cursor-pointer text-slate-700">
+                  <input id="autoMarkerDetectCheck" type="checkbox" checked onchange="reprocessLastScanIfAvailable()" class="rounded text-crimson-700" />
+                  <span>ตรวจจับจุดมาร์ก 4 มุมอัตโนมัติ (Perspective Transform)</span>
+                </label>
+                <button type="button" onclick="loadOpenCVAsync()" class="text-[11px] text-crimson-700 hover:underline font-semibold">
+                  <i class="fa-solid fa-bolt mr-1"></i>โหลด OpenCV.js เสริม
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ฝั่งขวา: ผลลัพธ์หลังสแกนทันที + ภาพวาดวงกลมตรวจคำตอบ -->
+        <div class="lg:col-span-6 space-y-4">
+          <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+              <h3 class="font-display font-bold text-slate-800 text-base flex items-center gap-2">
+                <i class="fa-solid fa-check-double text-emerald-600"></i>
+                ผลลัพธ์การตรวจข้อสอบทันที
+              </h3>
+              <div class="flex items-center gap-2 text-[11px] font-semibold">
+                <span class="inline-flex items-center gap-1 text-emerald-700"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block"></span>ถูก</span>
+                <span class="inline-flex items-center gap-1 text-red-700"><span class="w-2.5 h-2.5 rounded-full bg-red-600 inline-block"></span>ผิด/โมฆะ</span>
+                <span class="inline-flex items-center gap-1 text-amber-700"><span class="w-2.5 h-2.5 rounded-full bg-amber-400 inline-block"></span>เฉลย</span>
+              </div>
+            </div>
+
+            <div id="scanResultSummary" class="hidden space-y-3">
+              <div class="grid grid-cols-3 gap-3">
+                <div class="bg-gradient-to-br from-crimson-800 to-crimson-700 text-white rounded-xl p-3 text-center shadow-sm">
+                  <div class="text-[11px] text-gold-200">คะแนนที่ได้</div>
+                  <div id="resScoreDisplay" class="text-2xl font-display font-bold text-gold-300">0 / 0</div>
+                  <div id="resPercentDisplay" class="text-[11px] text-white/90">0%</div>
+                </div>
+                <div class="col-span-2 bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
+                  <div class="grid grid-cols-2 gap-2">
+                    <div>
+                      <label class="block text-[11px] font-semibold text-slate-500">รหัสนักเรียน (แก้ไขได้)</label>
+                      <input id="resStudentIdInput" type="text" oninput="lookupStudentNameLive()" class="w-full px-2.5 py-1 text-sm font-bold border border-slate-300 rounded-lg bg-white" />
+                    </div>
+                    <div>
+                      <label class="block text-[11px] font-semibold text-slate-500">ชื่อ-นามสกุลนักเรียน</label>
+                      <input id="resStudentNameInput" type="text" placeholder="ดึงอัตโนมัติหรือพิมพ์เพิ่ม" class="w-full px-2.5 py-1 text-sm border border-slate-300 rounded-lg bg-white" />
+                    </div>
+                  </div>
+                  <div id="resBreakdownBadges" class="flex flex-wrap gap-1.5 text-[11px] font-semibold"></div>
+                </div>
+              </div>
+
+              <button id="btnSaveScanNext" onclick="saveCurrentScanResult()" class="w-full py-3 rounded-xl bg-gradient-to-r from-emerald-600 to-emerald-700 hover:from-emerald-700 hover:to-emerald-800 text-white font-display font-bold text-sm shadow-md transition flex items-center justify-center gap-2">
+                <i class="fa-solid fa-floppy-disk"></i>
+                <span>บันทึกคะแนนและสแกนคนต่อไป</span>
+              </button>
+            </div>
+
+            <div class="bg-slate-100 rounded-xl p-2 flex items-center justify-center min-h-[340px] border border-slate-200 overflow-hidden">
+              <canvas id="resultOverlayCanvas" class="max-w-full h-auto rounded-lg shadow hidden"></canvas>
+              <div id="resultEmptyPlaceholder" class="text-center text-slate-400 p-6">
+                <i class="fa-solid fa-file-circle-check text-4xl mb-2 text-slate-300"></i>
+                <p class="text-sm font-semibold">ยังไม่มีภาพผลการสแกน</p>
+                <p class="text-xs mt-1">ภาพกระดาษคำตอบที่ปรับมุมตรงและวาดวงกลมเขียว/แดง/เหลืองจะแสดงที่นี่</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- แท็บที่ 4: สรุปผลคะแนนและวิเคราะห์ข้อสอบ (Dashboard & Export) -->
+    <!-- ================================================================ -->
+    <section id="tab-dashboard" class="tab-panel hidden space-y-5">
+      <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-3 flex-1">
+            <h2 class="font-display font-bold text-crimson-900 text-lg flex items-center gap-2">
+              <i class="fa-solid fa-chart-pie text-gold-600"></i>
+              สรุปผลคะแนนและวิเคราะห์ข้อสอบ
+            </h2>
+            <select id="dashboardExamSelect" onchange="loadDashboardData()" class="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white font-semibold min-w-[240px]"></select>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button onclick="loadDashboardData()" class="px-3 py-2 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold">
+              <i class="fa-solid fa-rotate mr-1"></i>รีเฟรช
+            </button>
+            <button onclick="exportDashboardCSV()" class="px-3.5 py-2 rounded-xl bg-crimson-700 hover:bg-crimson-800 text-gold-200 text-xs font-bold shadow-sm">
+              <i class="fa-solid fa-file-csv mr-1"></i>Export CSV
+            </button>
+            <button onclick="exportDashboardExcel()" class="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-sm">
+              <i class="fa-solid fa-file-excel mr-1"></i>Export Excel (.xlsx)
+            </button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-5 gap-3">
+          <div class="bg-slate-50 border border-slate-200 rounded-xl p-3.5">
+            <div class="text-xs text-slate-500 font-semibold">ผู้เข้าสอบ (N)</div>
+            <div id="statCount" class="text-2xl font-display font-bold text-slate-800 mt-1">0</div>
+          </div>
+          <div class="bg-crimson-50 border border-crimson-200 rounded-xl p-3.5">
+            <div class="text-xs text-crimson-700 font-semibold">คะแนนเฉลี่ย (Mean)</div>
+            <div id="statMean" class="text-2xl font-display font-bold text-crimson-900 mt-1">0.00</div>
+          </div>
+          <div class="bg-gold-50 border border-gold-200 rounded-xl p-3.5">
+            <div class="text-xs text-amber-800 font-semibold">ส่วนเบี่ยงเบนมาตรฐาน (SD)</div>
+            <div id="statSD" class="text-2xl font-display font-bold text-amber-900 mt-1">0.00</div>
+          </div>
+          <div class="bg-emerald-50 border border-emerald-200 rounded-xl p-3.5">
+            <div class="text-xs text-emerald-700 font-semibold">คะแนนสูงสุด (Max)</div>
+            <div id="statMax" class="text-2xl font-display font-bold text-emerald-900 mt-1">0</div>
+          </div>
+          <div class="bg-rose-50 border border-rose-200 rounded-xl p-3.5">
+            <div class="text-xs text-rose-700 font-semibold">คะแนนต่ำสุด (Min)</div>
+            <div id="statMin" class="text-2xl font-display font-bold text-rose-900 mt-1">0</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h3 class="font-display font-bold text-slate-800 text-base flex items-center gap-2">
+            <i class="fa-solid fa-chart-bar text-crimson-700"></i>
+            กราฟวิเคราะห์ข้อสอบรายข้อ (% นักเรียนที่ตอบถูก)
+          </h3>
+          <div class="flex items-center gap-3 text-xs">
+            <span class="flex items-center gap-1"><span class="w-3 h-3 rounded bg-emerald-500 inline-block"></span>ง่าย (≥70%)</span>
+            <span class="flex items-center gap-1"><span class="w-3 h-3 rounded bg-amber-400 inline-block"></span>ปานกลาง (40–69%)</span>
+            <span class="flex items-center gap-1"><span class="w-3 h-3 rounded bg-red-600 inline-block"></span>ยาก (&lt;40%)</span>
+          </div>
+        </div>
+        <div class="w-full h-72">
+          <canvas id="itemAnalysisChart"></canvas>
+        </div>
+      </div>
+
+      <div class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+        <div class="px-5 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+          <h3 class="font-display font-bold text-slate-800 text-sm flex items-center gap-2">
+            <i class="fa-solid fa-list-ol text-crimson-700"></i>
+            ตารางผลคะแนนนักเรียน
+          </h3>
+          <input id="dashboardSearchInput" type="text" placeholder="ค้นหารหัสหรือชื่อนักเรียน..." oninput="renderResultsTable()" class="px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white w-56" />
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-sm text-left">
+            <thead class="bg-crimson-800 text-gold-200 text-xs uppercase font-display">
+              <tr>
+                <th class="px-4 py-3 text-center">#</th>
+                <th class="px-4 py-3">รหัสนักเรียน</th>
+                <th class="px-4 py-3">ชื่อ-นามสกุล</th>
+                <th class="px-4 py-3 text-center">คะแนน</th>
+                <th class="px-4 py-3 text-center">ร้อยละ</th>
+                <th class="px-4 py-3">เวลาที่สแกน</th>
+                <th class="px-4 py-3 text-center">จัดการ</th>
+              </tr>
+            </thead>
+            <tbody id="resultsTableBody" class="divide-y divide-slate-100">
+              <tr><td colspan="7" class="p-6 text-center text-slate-400">เลือกชุดข้อสอบเพื่อดูผลคะแนน</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+        <div class="px-5 py-3 bg-slate-50 border-b border-slate-200">
+          <h3 class="font-display font-bold text-slate-800 text-sm flex items-center gap-2">
+            <i class="fa-solid fa-microscope text-crimson-700"></i>
+            ตารางวิเคราะห์รายข้อ (Item Analysis &amp; การแจกแจงตัวเลือก)
+          </h3>
+        </div>
+        <div class="overflow-x-auto max-h-[420px]">
+          <table class="w-full text-xs text-left">
+            <thead class="bg-slate-800 text-gold-200 font-display sticky top-0">
+              <tr>
+                <th class="px-3 py-2.5 text-center">ข้อที่</th>
+                <th class="px-3 py-2.5 text-center">เฉลย</th>
+                <th class="px-3 py-2.5">ตัวชี้วัด / รหัสข้อสอบ</th>
+                <th class="px-3 py-2.5 text-center">ตอบถูก (คน)</th>
+                <th class="px-3 py-2.5 text-center">% ถูก (ค่า p)</th>
+                <th class="px-3 py-2.5 text-center">ตอบผิด</th>
+                <th class="px-3 py-2.5 text-center">ไม่ตอบ/โมฆะ</th>
+                <th class="px-3 py-2.5">การแจกแจงตัวเลือก</th>
+              </tr>
+            </thead>
+            <tbody id="itemAnalysisTableBody" class="divide-y divide-slate-100">
+              <tr><td colspan="8" class="p-6 text-center text-slate-400">ยังไม่มีข้อมูลผลสอบสำหรับวิเคราะห์รายข้อ</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ==================== Modal จัดการรายชื่อนักเรียน ==================== -->
+  <div id="studentsModal" class="fixed inset-0 z-50 hidden bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-xl max-w-2xl w-full overflow-hidden">
+      <div class="bg-crimson-800 px-5 py-3.5 flex items-center justify-between text-white">
+        <h3 class="font-display font-bold text-base flex items-center gap-2">
+          <i class="fa-solid fa-users text-gold-400"></i>
+          จัดการฐานข้อมูลรายชื่อนักเรียน (ชีต Students)
+        </h3>
+        <button onclick="closeStudentsModal()" class="text-white/80 hover:text-white"><i class="fa-solid fa-xmark text-lg"></i></button>
+      </div>
+      <div class="p-5 space-y-4">
+        <p class="text-xs text-slate-600">
+          วางรายชื่อนักเรียนทีละบรรทัดในรูปแบบ <code class="bg-slate-100 px-1.5 py-0.5 rounded">รหัสนักเรียน,ชื่อ-นามสกุล,ชั้น/ห้อง,เลขที่</code> (คั่นด้วยจุลภาคหรือ Tab จาก Excel) เพื่อให้ระบบดึงชื่อนักเรียนอัตโนมัติเมื่อสแกนรหัส
+        </p>
+        <textarea id="studentsBulkTextarea" rows="7" placeholder="10001,เด็กชายสมชาย ใจดี,ม.3/1,1&#10;10002,เด็กหญิงมานี รักเรียน,ม.3/1,2" class="w-full p-3 text-xs font-mono border border-slate-300 rounded-xl focus:ring-2 focus:ring-crimson-600 outline-none"></textarea>
+        <div class="flex items-center justify-between">
+          <span id="modalStudentSummary" class="text-xs text-slate-500">มีนักเรียนในระบบ 0 คน</span>
+          <div class="flex gap-2">
+            <button onclick="closeStudentsModal()" class="px-4 py-2 text-xs rounded-xl border border-slate-300 hover:bg-slate-50 font-semibold">ปิด</button>
+            <button onclick="saveStudentsBulkAction()" class="px-4 py-2 text-xs rounded-xl bg-crimson-700 hover:bg-crimson-800 text-gold-200 font-bold">
+              <i class="fa-solid fa-floppy-disk mr-1"></i>บันทึกรายชื่อทั้งหมด
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Hidden Work Canvases สำหรับประมวลผลภาพ OMR และ Real-Time Tracking -->
+  <canvas id="workSourceCanvas" class="hidden"></canvas>
+  <canvas id="workRectifiedCanvas" class="hidden"></canvas>
+  <canvas id="liveTrackWorkCanvas" class="hidden"></canvas>
+
+  <!-- ==================== JAVASCRIPT CORE APPLICATION ==================== -->
+  <script>
+    // =========================================================================
+    // ตั้งค่าเสริม (ทางเลือก): หากนำไฟล์ Index.html ไปโฮสต์บน GitHub Pages / Netlify
+    // เพื่อให้เปิดกล้องสด (getUserMedia) ได้ 100% โดยไม่ติด iframe ของ GAS
+    // ให้วางลิงก์ Web App URL ของ Google Apps Script ที่ Deploy แล้วลงในตัวแปรด้านล่าง
+    // (หากรันบน Google Apps Script โดยตรง ให้ปล่อยว่างไว้เป็น '')
+    // =========================================================================
+    const GAS_API_URL = '';
+
+    if (typeof pdfjsLib !== 'undefined') {
+      pdfjsLib.GlobalWorkerOptions.workerSrc =
+        'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    }
+
+    const APP_STATE = {
+      exams: [],
+      students: [],
+      logoDataUrl: '',
+      currentAnswerKey: {},
+      currentQuestionMeta: {},
+      editingCreatedAt: '',
+      dashboardResults: [],
+      itemAnalysisData: [],
+      chartInstance: null,
+      cameraStream: null,
+      cameraFacing: 'environment',
+      liveTrackTimer: null,
+      stableLockFrames: 0,
+      lastAutoCaptureTime: 0,
+      lastScannedSourceCanvas: null,
+      lastScanReport: null,
+      cvReady: false
+    };
+
+    const CHOICE_LABELS = {
+      TH: ['ก', 'ข', 'ค', 'ง', 'จ'],
+      EN: ['A', 'B', 'C', 'D', 'E']
+    };
+
+    // ==================== ตัวเชื่อม Backend (GAS / External REST API / Local) ====================
+    function isGasEnvironment() {
+      return typeof google !== 'undefined' && google.script && google.script.run;
+    }
+
+    async function callGas(fnName, ...args) {
+      if (isGasEnvironment()) {
+        return new Promise((resolve, reject) => {
+          google.script.run
+            .withSuccessHandler(resolve)
+            .withFailureHandler((err) => reject(new Error(err && err.message ? err.message : String(err))))
+            [fnName](...args);
+        });
+      }
+      if (GAS_API_URL && GAS_API_URL.startsWith('http')) {
+        const res = await fetch(GAS_API_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({ action: fnName, args })
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return await res.json();
+      }
+      return handleLocalFallback(fnName, args);
+    }
+
+    function handleLocalFallback(fnName, args) {
+      const examsKey = 'omr_demo_exams_v2';
+      const resultsKey = 'omr_demo_results_v2';
+      const studentsKey = 'omr_demo_students_v2';
+      const getLS = (k) => { try { return JSON.parse(localStorage.getItem(k) || '[]'); } catch (e) { return []; } };
+      const setLS = (k, v) => localStorage.setItem(k, JSON.stringify(v));
+
+      if (fnName === 'getInitialData') {
+        const defaultSvg = 'data:image/svg+xml;base64,' + btoa(
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">' +
+          '<circle cx="60" cy="60" r="56" fill="#991B1B" stroke="#FACC15" stroke-width="6"/>' +
+          '<text x="60" y="56" text-anchor="middle" fill="#FFF" font-family="sans-serif" font-size="24" font-weight="bold">OMR</text>' +
+          '<text x="60" y="78" text-anchor="middle" fill="#FDE047" font-family="sans-serif" font-size="13" font-weight="bold">LOCAL</text></svg>'
+        );
+        return { success: true, exams: getLS(examsKey), students: getLS(studentsKey), logoDataUrl: defaultSvg, isDemo: true };
+      }
+      if (fnName === 'saveExam') {
+        const p = args[0];
+        const list = getLS(examsKey);
+        const examId = p.examId || ('EXM-' + Date.now().toString().slice(-6));
+        const rec = {
+          examId, title: p.title, subject: p.subject,
+          totalQuestions: Number(p.totalQuestions),
+          choicesPerQuestion: Number(p.choicesPerQuestion),
+          answerKey: p.answerKey || {},
+          scorePerItem: Number(p.scorePerItem) || 1,
+          createdAt: p.createdAt || new Date().toLocaleString('th-TH'),
+          choiceStyle: p.choiceStyle || 'TH',
+          questionMeta: p.questionMeta || {}
+        };
+        const idx = list.findIndex(x => x.examId === examId);
+        if (idx >= 0) list[idx] = rec; else list.unshift(rec);
+        setLS(examsKey, list);
+        return { success: true, examId, message: 'บันทึกในโหมดทดสอบ (Local) สำเร็จ', exams: list };
+      }
+      if (fnName === 'deleteExam') {
+        const list = getLS(examsKey).filter(x => x.examId !== args[0]);
+        setLS(examsKey, list);
+        return { success: true, message: 'ลบชุดข้อสอบแล้ว', exams: list };
+      }
+      if (fnName === 'getExamResults') {
+        const list = getLS(resultsKey).filter(x => !args[0] || x.examId === args[0]);
+        return { success: true, results: list };
+      }
+      if (fnName === 'saveScanResult') {
+        const p = args[0];
+        const list = getLS(resultsKey);
+        const dupIdx = list.findIndex(x => x.examId === p.examId && x.studentId === p.studentId && p.studentId !== '00000');
+        if (dupIdx >= 0 && !p.overwriteDuplicate) {
+          return { success: false, isDuplicate: true, error: 'พบรหัสนักเรียน ' + p.studentId + ' ซ้ำในชุดข้อสอบนี้ ต้องการบันทึกทับหรือไม่?' };
+        }
+        const rec = {
+          scanId: 'SCN-' + Date.now(),
+          examId: p.examId,
+          studentId: p.studentId,
+          studentName: p.studentName || ('นักเรียนรหัส ' + p.studentId),
+          score: p.score,
+          totalScore: p.totalScore,
+          studentAnswers: p.studentAnswers || {},
+          scannedAt: new Date().toLocaleString('th-TH')
+        };
+        if (dupIdx >= 0) list[dupIdx] = rec; else list.unshift(rec);
+        setLS(resultsKey, list);
+        return { success: true, scanId: rec.scanId, studentName: rec.studentName, message: 'บันทึกคะแนนสำเร็จ (โหมดทดสอบ)' };
+      }
+      if (fnName === 'deleteScanResult') {
+        const list = getLS(resultsKey).filter(x => x.scanId !== args[0]);
+        setLS(resultsKey, list);
+        return { success: true, message: 'ลบรายการแล้ว' };
+      }
+      if (fnName === 'saveStudentsBulk') {
+        setLS(studentsKey, args[0]);
+        return { success: true, message: 'บันทึกรายชื่อนักเรียนแล้ว', students: args[0] };
+      }
+      return { success: false, error: 'ฟังก์ชันนี้ต้องทำงานร่วมกับ Google Apps Script' };
+    }
+
+    // ==================== เริ่มต้นระบบ ====================
+    window.addEventListener('DOMContentLoaded', () => {
+      renderAnswerKeyGrid();
+      refreshInitialData();
+    });
+
+    async function refreshInitialData() {
+      const badge = document.getElementById('dbStatusBadge');
+      try {
+        const res = await callGas('getInitialData');
+        if (!res.success) {
+          badge.innerHTML = '<i class="fa-solid fa-triangle-exclamation text-gold-400"></i> ยังไม่ได้ตั้งค่า SHEET_ID';
+          Swal.fire({
+            icon: 'warning',
+            title: 'แจ้งเตือนการเชื่อมต่อฐานข้อมูล',
+            text: res.error || 'กรุณาตั้งค่า SHEET_ID ในไฟล์ Code.js'
+          });
+        } else {
+          badge.innerHTML = res.isDemo
+            ? '<i class="fa-solid fa-laptop-code text-gold-400"></i> โหมดทดสอบ (Local)'
+            : '<i class="fa-solid fa-circle-check text-emerald-400"></i> เชื่อมต่อ Google Sheets แล้ว';
+        }
+
+        APP_STATE.exams = res.exams || [];
+        APP_STATE.students = res.students || [];
+        APP_STATE.logoDataUrl = res.logoDataUrl || '';
+
+        if (APP_STATE.logoDataUrl) {
+          document.getElementById('headerLogo').src = APP_STATE.logoDataUrl;
+        }
+        document.getElementById('studentCountBadge').textContent = APP_STATE.students.length;
+
+        renderSavedExamsList();
+        populateExamSelectors();
+        renderOMRSheetPreview();
+      } catch (err) {
+        badge.innerHTML = '<i class="fa-solid fa-circle-xmark text-red-400"></i> เชื่อมต่อล้มเหลว';
+        Swal.fire('เกิดข้อผิดพลาด', err.message, 'error');
+      }
+    }
+
+    function switchTab(tabName) {
+      document.querySelectorAll('.tab-panel').forEach(el => el.classList.add('hidden'));
+      document.querySelectorAll('.tab-btn').forEach(el => el.classList.remove('active'));
+      document.getElementById('tab-' + tabName).classList.remove('hidden');
+      document.getElementById('tabBtn-' + tabName).classList.add('active');
+
+      if (tabName !== 'scanner') {
+        stopCamera();
+      }
+      if (tabName === 'designer') {
+        renderOMRSheetPreview();
+      }
+      if (tabName === 'dashboard') {
+        loadDashboardData();
+      }
+    }
+
+    // ==================== แท็บที่ 1: จัดการชุดข้อสอบ & SMART PARSER ====================
+
+    function setQuickTotal(n) {
+      document.getElementById('examTotalInput').value = n;
+      handleExamConfigChange();
+    }
+
+    function handleExamConfigChange() {
+      const total = Math.max(1, Math.min(100, parseInt(document.getElementById('examTotalInput').value, 10) || 20));
+      document.getElementById('examTotalInput').value = total;
+      renderAnswerKeyGrid();
+    }
+
+    function renderAnswerKeyGrid() {
+      const container = document.getElementById('answerKeyGrid');
+      const total = Math.max(1, Math.min(100, parseInt(document.getElementById('examTotalInput').value, 10) || 20));
+      const choicesCount = parseInt(document.getElementById('examChoicesSelect').value, 10) || 4;
+      const style = document.getElementById('examChoiceStyleSelect').value || 'TH';
+      const labels = CHOICE_LABELS[style] || CHOICE_LABELS.TH;
+
+      let html = '';
+      let answeredCount = 0;
+
+      for (let q = 1; q <= total; q++) {
+        const selectedIdx = APP_STATE.currentAnswerKey[String(q)];
+        const hasVal = selectedIdx !== undefined && selectedIdx !== null && selectedIdx >= 0 && selectedIdx < choicesCount;
+        if (hasVal) answeredCount++;
+
+        const meta = APP_STATE.currentQuestionMeta[String(q)];
+        const metaTooltip = meta && (meta.standard || meta.code)
+          ? `title="${escapeAttr((meta.code ? '[' + meta.code + '] ' : '') + (meta.standard || ''))}"`
+          : '';
+
+        html += `<div ${metaTooltip} class="flex items-center justify-between px-3 py-2 rounded-xl border ${hasVal ? 'border-crimson-200 bg-crimson-50/40' : 'border-slate-200 bg-white'}">`;
+        html += `<div class="flex items-center gap-1.5 min-w-[44px]">`;
+        html += `<span class="text-xs font-bold ${hasVal ? 'text-crimson-800' : 'text-slate-500'}">ข้อ ${q}</span>`;
+        if (meta && meta.standard) {
+          html += `<span class="w-1.5 h-1.5 rounded-full bg-gold-500" title="${escapeAttr(meta.standard)}"></span>`;
+        }
+        html += `</div>`;
+        html += `<div class="flex items-center gap-1.5">`;
+        for (let c = 0; c < choicesCount; c++) {
+          const isSel = hasVal && Number(selectedIdx) === c;
+          html += `<button type="button" onclick="toggleAnswerKey(${q}, ${c})" class="key-bubble ${isSel ? 'selected' : ''}">${labels[c]}</button>`;
+        }
+        html += `</div></div>`;
+      }
+
+      container.innerHTML = html;
+      document.getElementById('keyProgressText').textContent = `กำหนดเฉลยแล้ว ${answeredCount} / ${total} ข้อ`;
+    }
+
+    function toggleAnswerKey(qNum, choiceIdx) {
+      const key = String(qNum);
+      if (APP_STATE.currentAnswerKey[key] === choiceIdx) {
+        delete APP_STATE.currentAnswerKey[key];
+      } else {
+        APP_STATE.currentAnswerKey[key] = choiceIdx;
+      }
+      renderAnswerKeyGrid();
+    }
+
+    function clearAllAnswerKeys() {
+      APP_STATE.currentAnswerKey = {};
+      APP_STATE.currentQuestionMeta = {};
+      renderAnswerKeyGrid();
+    }
+
+    function resetExamForm() {
+      document.getElementById('examFormHeading').textContent = 'สร้างชุดข้อสอบใหม่';
+      document.getElementById('examIdInput').value = '';
+      document.getElementById('examTitleInput').value = '';
+      document.getElementById('examSubjectInput').value = '';
+      document.getElementById('examTotalInput').value = 40;
+      document.getElementById('examChoicesSelect').value = '4';
+      document.getElementById('examChoiceStyleSelect').value = 'TH';
+      document.getElementById('examScorePerItemInput').value = 1;
+      document.getElementById('uploadedFileName').textContent = 'ระบบจะอ่านไฟล์และดึงเฉลยเข้าตารางด้านล่างทันที';
+      document.getElementById('importResultBanner').classList.add('hidden');
+      APP_STATE.currentAnswerKey = {};
+      APP_STATE.currentQuestionMeta = {};
+      APP_STATE.editingCreatedAt = '';
+      renderAnswerKeyGrid();
+    }
+
+    function loadExamIntoForm(examId) {
+      const exam = APP_STATE.exams.find(e => e.examId === examId);
+      if (!exam) return;
+      document.getElementById('examFormHeading').textContent = 'แก้ไขชุดข้อสอบ: ' + exam.examId;
+      document.getElementById('examIdInput').value = exam.examId;
+      document.getElementById('examTitleInput').value = exam.title;
+      document.getElementById('examSubjectInput').value = exam.subject;
+      document.getElementById('examTotalInput').value = exam.totalQuestions;
+      document.getElementById('examChoicesSelect').value = String(exam.choicesPerQuestion || 4);
+      document.getElementById('examChoiceStyleSelect').value = exam.choiceStyle || 'TH';
+      document.getElementById('examScorePerItemInput').value = exam.scorePerItem || 1;
+      APP_STATE.currentAnswerKey = Object.assign({}, exam.answerKey || {});
+      APP_STATE.currentQuestionMeta = Object.assign({}, exam.questionMeta || {});
+      APP_STATE.editingCreatedAt = exam.createdAt || '';
+      renderAnswerKeyGrid();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    async function saveExamToDatabase() {
+      const title = document.getElementById('examTitleInput').value.trim();
+      if (!title) {
+        Swal.fire('กรุณากรอกข้อมูล', 'กรุณาระบุชื่อชุดข้อสอบก่อนบันทึก', 'warning');
+        return;
+      }
+
+      const total = parseInt(document.getElementById('examTotalInput').value, 10) || 20;
+      const choicesPerQuestion = parseInt(document.getElementById('examChoicesSelect').value, 10) || 4;
+      const choiceStyle = document.getElementById('examChoiceStyleSelect').value || 'TH';
+      const scorePerItem = parseFloat(document.getElementById('examScorePerItemInput').value) || 1;
+
+      const cleanKey = {};
+      const cleanMeta = {};
+      for (let q = 1; q <= total; q++) {
+        const k = String(q);
+        if (APP_STATE.currentAnswerKey[k] !== undefined && APP_STATE.currentAnswerKey[k] < choicesPerQuestion) {
+          cleanKey[k] = Number(APP_STATE.currentAnswerKey[k]);
+        }
+        if (APP_STATE.currentQuestionMeta[k]) {
+          cleanMeta[k] = APP_STATE.currentQuestionMeta[k];
+        }
+      }
+
+      if (Object.keys(cleanKey).length === 0) {
+        const confirmEmpty = await Swal.fire({
+          icon: 'question',
+          title: 'ยังไม่ได้กำหนดเฉลย',
+          text: 'คุณยังไม่ได้ระบุเฉลยในตาราง ต้องการบันทึกชุดข้อสอบไว้ก่อนหรือไม่?',
+          showCancelButton: true,
+          confirmButtonText: 'บันทึกเลย',
+          cancelButtonText: 'ยกเลิก',
+          confirmButtonColor: '#991B1B'
+        });
+        if (!confirmEmpty.isConfirmed) return;
+      }
+
+      Swal.fire({ title: 'กำลังบันทึกข้อมูล...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+      try {
+        const res = await callGas('saveExam', {
+          examId: document.getElementById('examIdInput').value.trim(),
+          title,
+          subject: document.getElementById('examSubjectInput').value.trim(),
+          totalQuestions: total,
+          choicesPerQuestion,
+          choiceStyle,
+          scorePerItem,
+          answerKey: cleanKey,
+          questionMeta: cleanMeta,
+          createdAt: APP_STATE.editingCreatedAt
+        });
+
+        if (!res.success) throw new Error(res.error);
+        APP_STATE.exams = res.exams || APP_STATE.exams;
+        document.getElementById('examIdInput').value = res.examId;
+        renderSavedExamsList();
+        populateExamSelectors(res.examId);
+
+        Swal.fire({
+          icon: 'success',
+          title: 'บันทึกสำเร็จ!',
+          text: `${res.message} (รหัส: ${res.examId})`,
+          confirmButtonColor: '#991B1B'
+        });
+      } catch (err) {
+        Swal.fire('บันทึกไม่สำเร็จ', err.message, 'error');
+      }
+    }
+
+    async function deleteExamAction(examId) {
+      const conf = await Swal.fire({
+        icon: 'warning',
+        title: 'ยืนยันการลบชุดข้อสอบ?',
+        text: `ต้องการลบชุดข้อสอบรหัส ${examId} ออกจากฐานข้อมูลหรือไม่`,
+        showCancelButton: true,
+        confirmButtonText: 'ลบชุดข้อสอบ',
+        cancelButtonText: 'ยกเลิก',
+        confirmButtonColor: '#DC2626'
+      });
+      if (!conf.isConfirmed) return;
+
+      Swal.fire({ title: 'กำลังลบ...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+      try {
+        const res = await callGas('deleteExam', examId);
+        if (!res.success) throw new Error(res.error);
+        APP_STATE.exams = res.exams || [];
+        renderSavedExamsList();
+        populateExamSelectors();
+        Swal.fire('ลบเรียบร้อย', res.message, 'success');
+      } catch (err) {
+        Swal.fire('ผิดพลาด', err.message, 'error');
+      }
+    }
+
+    function renderSavedExamsList() {
+      const container = document.getElementById('savedExamsList');
+      document.getElementById('examListCount').textContent = APP_STATE.exams.length;
+
+      if (APP_STATE.exams.length === 0) {
+        container.innerHTML = '<div class="p-8 text-center text-sm text-slate-400"><i class="fa-regular fa-folder-open text-3xl mb-2 block"></i>ยังไม่มีชุดข้อสอบในระบบ</div>';
+        return;
+      }
+
+      container.innerHTML = APP_STATE.exams.map(ex => {
+        const keyCount = Object.keys(ex.answerKey || {}).length;
+        return `
+          <div class="p-3.5 hover:bg-crimson-50/40 transition space-y-2">
+            <div class="flex items-start justify-between gap-2">
+              <div>
+                <span class="inline-block text-[10px] font-bold px-2 py-0.5 rounded bg-crimson-100 text-crimson-800">${escapeHtml(ex.examId)}</span>
+                <h4 class="font-display font-semibold text-sm text-slate-800 mt-1 leading-snug">${escapeHtml(ex.title)}</h4>
+                <p class="text-xs text-slate-500">${escapeHtml(ex.subject || '-')} • ${ex.totalQuestions} ข้อ (${ex.choicesPerQuestion} ตัวเลือก)</p>
+              </div>
+              <span class="text-[11px] font-semibold px-2 py-0.5 rounded-full ${keyCount === ex.totalQuestions ? 'bg-emerald-100 text-emerald-700' : 'bg-gold-100 text-amber-800'}">
+                เฉลย ${keyCount}/${ex.totalQuestions}
+              </span>
+            </div>
+            <div class="flex flex-wrap gap-1.5 pt-1">
+              <button onclick="loadExamIntoForm('${escapeAttr(ex.examId)}')" class="px-2.5 py-1 text-[11px] rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold">
+                <i class="fa-solid fa-pen mr-1"></i>แก้ไข
+              </button>
+              <button onclick="openExamInTab('${escapeAttr(ex.examId)}', 'designer')" class="px-2.5 py-1 text-[11px] rounded-lg bg-gold-100 hover:bg-gold-200 text-crimson-900 font-semibold">
+                <i class="fa-solid fa-print mr-1"></i>กระดาษคำตอบ
+              </button>
+              <button onclick="openExamInTab('${escapeAttr(ex.examId)}', 'scanner')" class="px-2.5 py-1 text-[11px] rounded-lg bg-crimson-700 hover:bg-crimson-800 text-gold-200 font-semibold">
+                <i class="fa-solid fa-camera mr-1"></i>สแกน
+              </button>
+              <button onclick="openExamInTab('${escapeAttr(ex.examId)}', 'dashboard')" class="px-2.5 py-1 text-[11px] rounded-lg bg-emerald-100 hover:bg-emerald-200 text-emerald-800 font-semibold">
+                <i class="fa-solid fa-chart-simple mr-1"></i>ผลสอบ
+              </button>
+              <button onclick="deleteExamAction('${escapeAttr(ex.examId)}')" class="ml-auto px-2 py-1 text-[11px] rounded-lg text-rose-600 hover:bg-rose-50" title="ลบ">
+                <i class="fa-solid fa-trash"></i>
+              </button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function openExamInTab(examId, tabName) {
+      populateExamSelectors(examId);
+      switchTab(tabName);
+    }
+
+    function populateExamSelectors(preferredId) {
+      const ids = ['designerExamSelect', 'scannerExamSelect', 'dashboardExamSelect'];
+      ids.forEach(selectId => {
+        const el = document.getElementById(selectId);
+        const prev = preferredId || el.value;
+        if (APP_STATE.exams.length === 0) {
+          el.innerHTML = '<option value="">-- ยังไม่มีชุดข้อสอบ (ใช้ตัวอย่าง 40 ข้อ) --</option>';
+          return;
+        }
+        el.innerHTML = APP_STATE.exams.map(ex =>
+          `<option value="${escapeAttr(ex.examId)}">[${escapeHtml(ex.examId)}] ${escapeHtml(ex.title)} (${ex.totalQuestions} ข้อ)</option>`
+        ).join('');
+        if (prev && APP_STATE.exams.some(e => e.examId === prev)) {
+          el.value = prev;
+        }
+      });
+    }
+
+    // ==================== อัลกอริทึมอ่านไฟล์และ Regex ตรวจจับเฉลยอัจฉริยะ ====================
+
+    /**
+     * แปลงอักขระสระ/วรรณยุกต์ภาษาไทยแบบ PUA (U+F700-U+F71A) จากฟอนต์ PDF ภาษาไทย
+     * กลับเป็น Unicode มาตรฐาน เพื่อให้ Regex จับคำว่า "ข้อที่", "เฉลย", "ตัวชี้วัด" ได้แม่นยำ 100%
+     */
+    function normalizeThaiPDFText(rawText) {
+      if (!rawText) return '';
+      const puaMap = {
+        '\uF700': '\u0E10', '\uF701': '\u0E34', '\uF702': '\u0E35', '\uF703': '\u0E36',
+        '\uF704': '\u0E37', '\uF705': '\u0E48', '\uF706': '\u0E49', '\uF707': '\u0E4A',
+        '\uF708': '\u0E4B', '\uF709': '\u0E4C', '\uF70A': '\u0E48', '\uF70B': '\u0E49',
+        '\uF70C': '\u0E4A', '\uF70D': '\u0E4B', '\uF70E': '\u0E4C', '\uF70F': '\u0E0D',
+        '\uF710': '\u0E31', '\uF711': '\u0E4D', '\uF712': '\u0E47', '\uF713': '\u0E48',
+        '\uF714': '\u0E49', '\uF715': '\u0E4A', '\uF716': '\u0E4B', '\uF717': '\u0E4C',
+        '\uF718': '\u0E38', '\uF719': '\u0E39', '\uF71A': '\u0E3A'
+      };
+      return rawText
+        .replace(/[\uF700-\uF71A]/g, ch => puaMap[ch] || ch)
+        .replace(/\u0E4D\u0E32/g, '\u0E33')
+        .replace(/\r\n/g, '\n')
+        .replace(/\r/g, '\n');
+    }
+
+    function choiceSymbolToIndex(sym) {
+      if (!sym) return -1;
+      const s = String(sym).trim().toUpperCase();
+      const map = {
+        'ก': 0, 'A': 0, '1': 0,
+        'ข': 1, 'B': 1, '2': 1,
+        'ค': 2, 'C': 2, '3': 2,
+        'ง': 3, 'D': 3, '4': 3,
+        'จ': 4, 'E': 4, '5': 4
+      };
+      return map.hasOwnProperty(s) ? map[s] : -1;
+    }
+
+    /**
+     * Regex Parser อัจฉริยะ รองรับไฟล์แนบ (Exam_KEY PDF) และรูปแบบเฉลยทั่วไปทุกรูปแบบ
+     */
+    function parseSmartAnswerKey(rawInputText) {
+      const text = normalizeThaiPDFText(rawInputText);
+      const answers = {};
+      const meta = {};
+      const skippedSubjective = [];
+      let detectedMethod = '';
+      let detectedTitle = '';
+      let detectedChoiceStyle = 'TH';
+      let maxChoiceIdx = 3;
+
+      const titleMatch = text.match(/(แบบทดสอบ[^\n\[]+|ข้อสอบ[^\n\[]+)/);
+      if (titleMatch) {
+        detectedTitle = titleMatch[1].trim();
+      }
+
+      // กลยุทธ์ที่ 1: รูปแบบบล็อกข้อสอบเต็ม ("ข้อที่ N. [EXM-...] ... ตัวชี้วัด: ... | เฉลย: ข")
+      const blockSplitter = /(?=ข้อ(?:ที่)?\s*\d+\s*[\.\):])/g;
+      const blocks = text.split(blockSplitter).filter(b => /^ข้อ(?:ที่)?\s*\d+/.test(b.trim()));
+
+      if (blocks.length >= 2) {
+        blocks.forEach(block => {
+          const headMatch = block.match(/^ข้อ(?:ที่)?\s*(\d+)\s*[\.\):]?\s*(?:\[([A-Za-z0-9\-_]+)\])?/);
+          if (!headMatch) return;
+          const qNum = parseInt(headMatch[1], 10);
+          if (isNaN(qNum) || qNum < 1 || qNum > 200) return;
+          const itemCode = headMatch[2] || '';
+
+          const stdMatch = block.match(/ตัวชี้วัด\s*:\s*([^|\n]+)/);
+          const standard = stdMatch ? stdMatch[1].trim() : '';
+          const isSubjective = /อัตนัย|พื้นที่สำหรับเขียนคำตอบ/.test(block);
+
+          const ansMatch = block.match(/(?:เฉลย|คำตอบ|ตอบ)\s*[:=\-]?\s*([ก-จA-Ea-e1-5])(?=\s|$|\n|[\.,\)\]])/);
+          if (ansMatch) {
+            const idx = choiceSymbolToIndex(ansMatch[1]);
+            if (idx >= 0) {
+              answers[String(qNum)] = idx;
+              if (idx > maxChoiceIdx) maxChoiceIdx = idx;
+              if (/[A-Ea-e]/.test(ansMatch[1])) detectedChoiceStyle = 'EN';
+              if (itemCode || standard) {
+                meta[String(qNum)] = { code: itemCode, standard };
+              }
+              return;
+            }
+          }
+
+          // กลยุทธ์ที่ 3: ดอกจันหรือวงเล็บเฉลยในตัวเลือก (*ก., **ข.**, (เฉลย) ค.)
+          const inlineMatch = block.match(/(?:\*{1,2}\s*|[\(\[]\s*เฉลย\s*[\)\]]\s*|✓\s*)([ก-จA-Ea-e])\s*[\.\)]/);
+          if (inlineMatch) {
+            const idx = choiceSymbolToIndex(inlineMatch[1]);
+            if (idx >= 0) {
+              answers[String(qNum)] = idx;
+              if (idx > maxChoiceIdx) maxChoiceIdx = idx;
+              if (/[A-Ea-e]/.test(inlineMatch[1])) detectedChoiceStyle = 'EN';
+              if (itemCode || standard) {
+                meta[String(qNum)] = { code: itemCode, standard };
+              }
+              return;
+            }
+          }
+
+          if (isSubjective) {
+            skippedSubjective.push(qNum);
+          }
+        });
+
+        if (Object.keys(answers).length > 0) {
+          detectedMethod = 'รูปแบบข้อสอบเต็มพร้อมกล่องเฉลย (Exam Key Block)';
+        }
+      }
+
+      // กลยุทธ์ที่ 2: รูปแบบรายการเฉลย (1. ก, 1) B, ข้อ 1 ตอบ ค, 1-ง, 1: A, CSV 1,ก)
+      if (Object.keys(answers).length === 0) {
+        const regex = /(?:^|\n|\s)(?:ข้อ(?:ที่)?\s*)?(\d{1,3})\s*(?:[\.\)\-:,=\t]|ตอบ|เฉลย)\s*(?:ตอบ|เฉลย)?\s*[:=\-]?\s*([ก-จA-Ea-e1-5])(?=\s|$|\n|,|;)/g;
+        let m;
+        while ((m = regex.exec(text)) !== null) {
+          const qNum = parseInt(m[1], 10);
+          const idx = choiceSymbolToIndex(m[2]);
+          if (qNum >= 1 && qNum <= 100 && idx >= 0 && answers[String(qNum)] === undefined) {
+            answers[String(qNum)] = idx;
+            if (idx > maxChoiceIdx) maxChoiceIdx = idx;
+            if (/[A-Ea-e]/.test(m[2])) detectedChoiceStyle = 'EN';
+          }
+        }
+        if (Object.keys(answers).length > 0) {
+          detectedMethod = 'รูปแบบรายการเฉลย (List / CSV Pattern)';
+        }
+      }
+
+      const qNumbers = Object.keys(answers).map(Number).sort((a, b) => a - b);
+      const maxQ = qNumbers.length > 0 ? Math.max(...qNumbers) : 0;
+
+      return {
+        answers,
+        meta,
+        count: qNumbers.length,
+        maxQuestion: maxQ,
+        choicesPerQuestion: maxChoiceIdx >= 4 ? 5 : 4,
+        choiceStyle: detectedChoiceStyle,
+        skippedSubjective,
+        detectedTitle,
+        detectedMethod
+      };
+    }
+
+    async function handleAnswerKeyFileUpload(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+      document.getElementById('uploadedFileName').textContent = `ไฟล์ที่เลือก: ${file.name} (${(file.size / 1024).toFixed(1)} KB)`;
+
+      const useDriveOCR = document.getElementById('useDriveOcrCheck').checked;
+      const ext = file.name.split('.').pop().toLowerCase();
+
+      Swal.fire({
+        title: 'กำลังวิเคราะห์ไฟล์ข้อสอบ...',
+        text: useDriveOCR ? 'กำลังส่งไฟล์ไปยัง Google Drive OCR API' : 'กำลังอ่านข้อความและตรวจจับเฉลยอัตโนมัติ',
+        allowOutsideClick: false,
+        didOpen: () => Swal.showLoading()
+      });
+
+      try {
+        let extractedText = '';
+        if (useDriveOCR) {
+          const base64 = await readFileAsBase64(file);
+          const ocrRes = await callGas('extractTextWithDriveOCR', base64, file.name, file.type);
+          if (!ocrRes.success) throw new Error(ocrRes.error);
+          extractedText = ocrRes.text || '';
+        } else if (ext === 'pdf') {
+          extractedText = await extractTextFromPDFClient(file);
+        } else if (ext === 'docx') {
+          const arrayBuffer = await file.arrayBuffer();
+          const result = await mammoth.extractRawText({ arrayBuffer });
+          extractedText = result.value || '';
+        } else {
+          extractedText = await file.text();
+        }
+
+        if (!extractedText || extractedText.trim().length < 3) {
+          throw new Error('ไม่พบข้อความในไฟล์ (หากเป็นไฟล์ PDF ภาพสแกน กรุณาติ๊กเลือก "ใช้ Google Drive OCR")');
+        }
+
+        applyParsedAnswerKey(extractedText, file.name);
+        Swal.close();
+      } catch (err) {
+        Swal.fire('ไม่สามารถอ่านไฟล์ได้', err.message, 'error');
+      } finally {
+        event.target.value = '';
+      }
+    }
+
+    async function extractTextFromPDFClient(file) {
+      const arrayBuffer = await file.arrayBuffer();
+      const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+      let fullText = '';
+      for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+        const page = await pdf.getPage(pageNum);
+        const textContent = await page.getTextContent();
+        let lastY = null;
+        let pageText = '';
+        textContent.items.forEach(item => {
+          const y = item.transform ? Math.round(item.transform[5]) : null;
+          if (lastY !== null && y !== null && Math.abs(y - lastY) > 4) {
+            pageText += '\n';
+          }
+          pageText += item.str + ' ';
+          lastY = y;
+        });
+        fullText += pageText + '\n';
+      }
+      return fullText;
+    }
+
+    function readFileAsBase64(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve((reader.result || '').split(',')[1] || '');
+        reader.onerror = () => reject(new Error('อ่านไฟล์ไม่สำเร็จ'));
+        reader.readAsDataURL(file);
+      });
+    }
+
+    function applyParsedAnswerKey(rawText, sourceLabel) {
+      const parsed = parseSmartAnswerKey(rawText);
+      const banner = document.getElementById('importResultBanner');
+
+      if (parsed.count === 0) {
+        banner.classList.remove('hidden');
+        banner.className = 'rounded-xl p-3 bg-rose-50 border border-rose-200 text-xs text-rose-800';
+        banner.innerHTML = `<i class="fa-solid fa-circle-exclamation mr-1"></i> ไม่พบรูปแบบเฉลยใน <strong>${escapeHtml(sourceLabel)}</strong> กรุณาตรวจสอบรูปแบบข้อความ หรือเปิดโหมด Google Drive OCR`;
+        return;
+      }
+
+      if (!document.getElementById('examTitleInput').value.trim() && parsed.detectedTitle) {
+        document.getElementById('examTitleInput').value = parsed.detectedTitle;
+      }
+      const boundedTotal = Math.max(1, Math.min(100, parsed.maxQuestion));
+      document.getElementById('examTotalInput').value = boundedTotal;
+      document.getElementById('examChoicesSelect').value = String(parsed.choicesPerQuestion);
+      document.getElementById('examChoiceStyleSelect').value = parsed.choiceStyle;
+
+      APP_STATE.currentAnswerKey = parsed.answers;
+      APP_STATE.currentQuestionMeta = parsed.meta;
+      renderAnswerKeyGrid();
+
+      const missing = [];
+      for (let i = 1; i <= boundedTotal; i++) {
+        if (parsed.answers[String(i)] === undefined) missing.push(i);
+      }
+
+      banner.classList.remove('hidden');
+      banner.className = 'rounded-xl p-3 bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 space-y-1';
+      banner.innerHTML = `
+        <div class="font-bold"><i class="fa-solid fa-circle-check text-emerald-600 mr-1"></i>ตรวจจับเฉลยสำเร็จ ${parsed.count} ข้อ จากไฟล์ ${escapeHtml(sourceLabel)}</div>
+        <div>รูปแบบที่ตรวจพบ: <span class="font-semibold">${escapeHtml(parsed.detectedMethod)}</span> • ตั้งค่าจำนวนข้อเป็น <strong>${boundedTotal} ข้อ</strong> (${parsed.choicesPerQuestion} ตัวเลือก)</div>
+        ${parsed.skippedSubjective.length > 0 ? `<div class="text-amber-800"><i class="fa-solid fa-info-circle mr-1"></i>ข้ามข้อสอบอัตนัยอัตโนมัติ: ข้อ ${parsed.skippedSubjective.join(', ')}</div>` : ''}
+        ${missing.length > 0 ? `<div class="text-rose-700"><i class="fa-solid fa-triangle-exclamation mr-1"></i>ข้อที่ยังไม่มีเฉลย (${missing.length} ข้อ): ${missing.slice(0, 15).join(', ')}${missing.length > 15 ? '...' : ''}</div>` : ''}
+      `;
+    }
+
+    async function openPasteTextModal() {
+      const { value: text } = await Swal.fire({
+        title: 'วางข้อความข้อสอบหรือรายการเฉลย',
+        input: 'textarea',
+        inputPlaceholder: 'ตัวอย่าง:\n1. ก\n2. ข\n3. ค\nหรือวางข้อความจากไฟล์ PDF ข้อสอบที่มี | เฉลย: ข',
+        inputAttributes: { rows: 10 },
+        showCancelButton: true,
+        confirmButtonText: 'ตรวจจับเฉลยทันที',
+        cancelButtonText: 'ยกเลิก',
+        confirmButtonColor: '#991B1B'
+      });
+      if (text) {
+        applyParsedAnswerKey(text, 'ข้อความที่วาง');
+      }
+    }
+
+    // ==================== แท็บที่ 2: ออกแบบกระดาษคำตอบ OMR & พิกัดสัมพัทธ์ ====================
+
+    /**
+     * ฟังก์ชันคำนวณพิกัดสัมพัทธ์ (Normalized Coordinates: 0..1) เทียบกับจุดกึ่งกลาง Alignment Markers 4 มุม
+     * ใช้ร่วมกันทั้งตัวสร้างกระดาษคำตอบ (Tab 2) และตัวสแกน OMR (Tab 3) เพื่อความแม่นยำ 100%
+     */
+    function computeOMRLayout(exam, paperSize) {
+      const isA5 = paperSize === 'A5';
+      const pageW = isA5 ? 148 : 210;
+      const pageH = isA5 ? 210 : 297;
+      const scale = isA5 ? (148 / 210) : 1;
+
+      // จุดมาร์กสี่เหลี่ยมสีดำขนาดใหญ่ (9.5 มม.) พร้อมขอบขาวรอบด้าน (Quiet Zone) เพื่อให้กล้องจับจุดง่ายมาก
+      const margin = 9 * scale;
+      const markerSize = 9.5 * scale;
+      const mTL = { x: margin + markerSize / 2, y: margin + markerSize / 2 };
+      const mTR = { x: pageW - margin - markerSize / 2, y: margin + markerSize / 2 };
+      const mBL = { x: margin + markerSize / 2, y: pageH - margin - markerSize / 2 };
+      const mBR = { x: pageW - margin - markerSize / 2, y: pageH - margin - markerSize / 2 };
+
+      const frameX = mTL.x;
+      const frameY = mTL.y;
+      const frameW = mTR.x - mTL.x;
+      const frameH = mBL.y - mTL.y;
+
+      const toNorm = (xMm, yMm, rMm) => ({
+        x: Number(((xMm - frameX) / frameW).toFixed(5)),
+        y: Number(((yMm - frameY) / frameH).toFixed(5)),
+        r: Number((rMm / frameW).toFixed(5)),
+        width: Number(((rMm * 2) / frameW).toFixed(5)),
+        height: Number(((rMm * 2) / frameH).toFixed(5)),
+        xMm, yMm, rMm
+      });
+
+      const totalQ = Math.max(1, Math.min(100, Number(exam.totalQuestions) || 40));
+      const choicesCount = Number(exam.choicesPerQuestion) || 4;
+      const style = exam.choiceStyle || 'TH';
+      const labels = CHOICE_LABELS[style] || CHOICE_LABELS.TH;
+
+      const contentLeft = frameX + 7 * scale;
+      const contentRight = frameX + frameW - 7 * scale;
+      const contentW = contentRight - contentLeft;
+
+      // ตารางฝนรหัสนักเรียน 5 หลัก (0-9)
+      const idBoxW = 48 * scale;
+      const idBoxX = contentRight - idBoxW;
+      const idBoxY = frameY + 29 * scale;
+      const idBoxH = 65 * scale;
+
+      const idColStep = (idBoxW - 10 * scale) / 5;
+      const idStartX = idBoxX + 7.5 * scale;
+      const idStartY = idBoxY + 14.5 * scale;
+      const idRowStep = (idBoxH - 18 * scale) / 10;
+      const idRadius = Math.min(2.15 * scale, idRowStep * 0.41, idColStep * 0.38);
+
+      const studentIdBubbles = [];
+      for (let digit = 0; digit < 5; digit++) {
+        const colBubbles = [];
+        for (let val = 0; val <= 9; val++) {
+          const cx = idStartX + digit * idColStep;
+          const cy = idStartY + val * idRowStep;
+          colBubbles.push({ digit, value: val, ...toNorm(cx, cy, idRadius) });
+        }
+        studentIdBubbles.push(colBubbles);
+      }
+
+      // ตารางฝนคำตอบ แบ่งคอลัมน์อัตโนมัติ (1-30: 2 คอลัมน์, 31-60: 3 คอลัมน์, 61-100: 4 คอลัมน์)
+      let numCols = 2;
+      if (totalQ > 60) numCols = 4;
+      else if (totalQ > 30) numCols = 3;
+
+      const rowsPerCol = Math.ceil(totalQ / numCols);
+      const ansAreaTop = idBoxY + idBoxH + 8 * scale;
+      const ansAreaBottom = frameY + frameH - 9 * scale;
+      const ansAreaH = ansAreaBottom - ansAreaTop;
+
+      const colGap = 4 * scale;
+      const colW = (contentW - colGap * (numCols - 1)) / numCols;
+      const headerBandH = 7.5 * scale;
+      const usableRowsH = ansAreaH - headerBandH - 3 * scale;
+      const rowStep = Math.min(8.2 * scale, usableRowsH / Math.max(rowsPerCol, 1));
+
+      const numLabelW = 9.5 * scale;
+      const bubbleZoneW = colW - numLabelW - 3 * scale;
+      const choiceStep = bubbleZoneW / choicesCount;
+      const ansRadius = Math.min(2.45 * scale, rowStep * 0.39, choiceStep * 0.39);
+
+      const answerBubbles = [];
+      for (let q = 1; q <= totalQ; q++) {
+        const colIdx = Math.floor((q - 1) / rowsPerCol);
+        const rowIdx = (q - 1) % rowsPerCol;
+        const colX = contentLeft + colIdx * (colW + colGap);
+        const cy = ansAreaTop + headerBandH + rowIdx * rowStep + rowStep / 2;
+
+        const choices = [];
+        for (let c = 0; c < choicesCount; c++) {
+          const cx = colX + numLabelW + c * choiceStep + choiceStep / 2;
+          choices.push({ choiceIndex: c, label: labels[c], ...toNorm(cx, cy, ansRadius) });
+        }
+        answerBubbles.push({ question: q, colIdx, rowIdx, colX, cy, choices });
+      }
+
+      return {
+        paperSize, pageW, pageH, scale, margin, markerSize,
+        markers: { tl: mTL, tr: mTR, bl: mBL, br: mBR },
+        frame: { x: frameX, y: frameY, w: frameW, h: frameH },
+        content: { left: contentLeft, right: contentRight, width: contentW },
+        idBox: { x: idBoxX, y: idBoxY, w: idBoxW, h: idBoxH, startX: idStartX, colStep: idColStep },
+        ansArea: { top: ansAreaTop, bottom: ansAreaBottom, numCols, rowsPerCol, colW, colGap, headerBandH, rowStep, numLabelW, choiceStep },
+        studentIdBubbles,
+        answerBubbles,
+        totalQuestions: totalQ,
+        choicesPerQuestion: choicesCount,
+        choiceLabels: labels.slice(0, choicesCount)
+      };
+    }
+
+    function getSelectedExam(selectId) {
+      const id = document.getElementById(selectId).value;
+      const found = APP_STATE.exams.find(e => e.examId === id);
+      if (found) return found;
+      return {
+        examId: document.getElementById('examIdInput').value.trim() || 'SAMPLE-001',
+        title: document.getElementById('examTitleInput').value.trim() || 'แบบทดสอบตัวอย่าง (กรุณาบันทึกชุดข้อสอบ)',
+        subject: document.getElementById('examSubjectInput').value.trim() || 'รายวิชาทั่วไป',
+        totalQuestions: parseInt(document.getElementById('examTotalInput').value, 10) || 40,
+        choicesPerQuestion: parseInt(document.getElementById('examChoicesSelect').value, 10) || 4,
+        choiceStyle: document.getElementById('examChoiceStyleSelect').value || 'TH',
+        answerKey: APP_STATE.currentAnswerKey,
+        scorePerItem: parseFloat(document.getElementById('examScorePerItemInput').value) || 1
+      };
+    }
+
+    function buildOMRSheetSVG(exam, paperSize, orgName, subtitle) {
+      const L = computeOMRLayout(exam, paperSize);
+      const s = L.scale;
+      const logoHref = APP_STATE.logoDataUrl || '';
+
+      let svg = `<svg id="omrSheetSvg" xmlns="http://www.w3.org/2000/svg" width="${L.pageW}mm" height="${L.pageH}mm" viewBox="0 0 ${L.pageW} ${L.pageH}" style="font-family:'Sarabun',sans-serif;background:#FFFFFF;">`;
+      svg += `<rect x="0" y="0" width="${L.pageW}" height="${L.pageH}" fill="#FFFFFF"/>`;
+
+      // 1. จุดมาร์กสี่เหลี่ยมสีดำขนาดใหญ่ 4 มุม (Alignment Markers) พร้อม Quiet Zone สีขาวรอบจุด
+      const ms = L.markerSize;
+      [L.markers.tl, L.markers.tr, L.markers.bl, L.markers.br].forEach(m => {
+        svg += `<rect x="${m.x - ms / 2 - 2 * s}" y="${m.y - ms / 2 - 2 * s}" width="${ms + 4 * s}" height="${ms + 4 * s}" fill="#FFFFFF"/>`;
+        svg += `<rect x="${m.x - ms / 2}" y="${m.y - ms / 2}" width="${ms}" height="${ms}" fill="#000000"/>`;
+      });
+
+      // 2. ส่วนหัวกระดาษคำตอบ
+      const headerY = L.frame.y + 5.5 * s;
+      const logoSize = 15.5 * s;
+      if (logoHref) {
+        svg += `<image href="${logoHref}" x="${L.content.left}" y="${headerY}" width="${logoSize}" height="${logoSize}" preserveAspectRatio="xMidYMid meet"/>`;
+      }
+      const titleX = L.content.left + logoSize + 4 * s;
+      svg += `<text x="${titleX}" y="${headerY + 5.2 * s}" font-size="${4.5 * s}" font-weight="700" fill="#991B1B">${escapeXml(orgName)}</text>`;
+      svg += `<text x="${titleX}" y="${headerY + 10.2 * s}" font-size="${3.7 * s}" font-weight="600" fill="#0F172A">${escapeXml(exam.title)} ${exam.subject ? '(' + escapeXml(exam.subject) + ')' : ''}</text>`;
+      svg += `<text x="${titleX}" y="${headerY + 14.5 * s}" font-size="${2.9 * s}" fill="#475569">${escapeXml(subtitle)}</text>`;
+
+      const badgeW = 34 * s;
+      const badgeH = 12 * s;
+      const badgeX = L.content.right - badgeW;
+      svg += `<rect x="${badgeX}" y="${headerY + 1 * s}" width="${badgeW}" height="${badgeH}" rx="${1.5 * s}" fill="#FEF2F2" stroke="#991B1B" stroke-width="${0.4 * s}"/>`;
+      svg += `<text x="${badgeX + badgeW / 2}" y="${headerY + 5.2 * s}" text-anchor="middle" font-size="${2.4 * s}" fill="#991B1B" font-weight="700">EXAM ID</text>`;
+      svg += `<text x="${badgeX + badgeW / 2}" y="${headerY + 10.2 * s}" text-anchor="middle" font-size="${3.2 * s}" fill="#0F172A" font-weight="700">${escapeXml(exam.examId)}</text>`;
+
+      svg += `<line x1="${L.content.left}" y1="${headerY + 18.5 * s}" x2="${L.content.right}" y2="${headerY + 18.5 * s}" stroke="#991B1B" stroke-width="${0.8 * s}"/>`;
+      svg += `<line x1="${L.content.left}" y1="${headerY + 19.6 * s}" x2="${L.content.right}" y2="${headerY + 19.6 * s}" stroke="#FACC15" stroke-width="${0.5 * s}"/>`;
+
+      // 3. กล่องข้อมูลนักเรียนด้านซ้าย
+      const infoW = L.idBox.x - L.content.left - 4 * s;
+      const infoY = L.idBox.y;
+      const infoH = L.idBox.h;
+      svg += `<rect x="${L.content.left}" y="${infoY}" width="${infoW}" height="${infoH}" rx="${2 * s}" fill="#FFFFFF" stroke="#94A3B8" stroke-width="${0.35 * s}"/>`;
+      svg += `<rect x="${L.content.left}" y="${infoY}" width="${infoW}" height="${7 * s}" rx="${2 * s}" fill="#991B1B"/>`;
+      svg += `<text x="${L.content.left + 3 * s}" y="${infoY + 4.8 * s}" font-size="${3.2 * s}" font-weight="700" fill="#FEF08A">ข้อมูลผู้เข้าสอบ (Student Information)</text>`;
+
+      const fieldStartY = infoY + 15 * s;
+      const lineGap = 11.2 * s;
+      svg += `<text x="${L.content.left + 3.5 * s}" y="${fieldStartY}" font-size="${3.4 * s}" fill="#1E293B" font-weight="600">ชื่อ - นามสกุล:</text>`;
+      svg += `<line x1="${L.content.left + 26 * s}" y1="${fieldStartY + 0.8 * s}" x2="${L.content.left + infoW - 4 * s}" y2="${fieldStartY + 0.8 * s}" stroke="#64748B" stroke-width="${0.3 * s}" stroke-dasharray="1 1"/>`;
+
+      svg += `<text x="${L.content.left + 3.5 * s}" y="${fieldStartY + lineGap}" font-size="${3.4 * s}" fill="#1E293B" font-weight="600">ชั้น / ห้อง:</text>`;
+      svg += `<line x1="${L.content.left + 20 * s}" y1="${fieldStartY + lineGap + 0.8 * s}" x2="${L.content.left + infoW * 0.56}" y2="${fieldStartY + lineGap + 0.8 * s}" stroke="#64748B" stroke-width="${0.3 * s}" stroke-dasharray="1 1"/>`;
+
+      svg += `<text x="${L.content.left + infoW * 0.60}" y="${fieldStartY + lineGap}" font-size="${3.4 * s}" fill="#1E293B" font-weight="600">เลขที่:</text>`;
+      svg += `<line x1="${L.content.left + infoW * 0.72}" y1="${fieldStartY + lineGap + 0.8 * s}" x2="${L.content.left + infoW - 4 * s}" y2="${fieldStartY + lineGap + 0.8 * s}" stroke="#64748B" stroke-width="${0.3 * s}" stroke-dasharray="1 1"/>`;
+
+      svg += `<text x="${L.content.left + 3.5 * s}" y="${fieldStartY + lineGap * 2}" font-size="${3.4 * s}" fill="#1E293B" font-weight="600">วันที่สอบ:</text>`;
+      svg += `<line x1="${L.content.left + 20 * s}" y1="${fieldStartY + lineGap * 2 + 0.8 * s}" x2="${L.content.left + infoW * 0.56}" y2="${fieldStartY + lineGap * 2 + 0.8 * s}" stroke="#64748B" stroke-width="${0.3 * s}" stroke-dasharray="1 1"/>`;
+
+      svg += `<text x="${L.content.left + infoW * 0.60}" y="${fieldStartY + lineGap * 2}" font-size="${3.4 * s}" fill="#1E293B" font-weight="600">ลายมือชื่อ:</text>`;
+      svg += `<line x1="${L.content.left + infoW * 0.77}" y1="${fieldStartY + lineGap * 2 + 0.8 * s}" x2="${L.content.left + infoW - 4 * s}" y2="${fieldStartY + lineGap * 2 + 0.8 * s}" stroke="#64748B" stroke-width="${0.3 * s}" stroke-dasharray="1 1"/>`;
+
+      const guideY = infoY + infoH - 14.5 * s;
+      svg += `<rect x="${L.content.left + 3 * s}" y="${guideY}" width="${infoW - 6 * s}" height="${11.8 * s}" rx="${1.5 * s}" fill="#FFFBEB" stroke="#F59E0B" stroke-width="${0.3 * s}"/>`;
+      svg += `<text x="${L.content.left + 6 * s}" y="${guideY + 4.4 * s}" font-size="${2.8 * s}" font-weight="700" fill="#92400E">วิธีฝนที่ถูกต้อง:</text>`;
+      svg += `<circle cx="${L.content.left + 31 * s}" cy="${guideY + 3.6 * s}" r="${2.0 * s}" fill="#000000"/>`;
+      svg += `<text x="${L.content.left + 35 * s}" y="${guideY + 4.4 * s}" font-size="${2.7 * s}" fill="#166534" font-weight="600">ฝนทึบเต็มวง</text>`;
+      svg += `<circle cx="${L.content.left + 57 * s}" cy="${guideY + 3.6 * s}" r="${2.0 * s}" fill="none" stroke="#000000" stroke-width="${0.35 * s}"/>`;
+      svg += `<path d="M ${L.content.left + 55.8 * s} ${guideY + 2.4 * s} L ${L.content.left + 58.2 * s} ${guideY + 4.8 * s} M ${L.content.left + 58.2 * s} ${guideY + 2.4 * s} L ${L.content.left + 55.8 * s} ${guideY + 4.8 * s}" stroke="#DC2626" stroke-width="${0.45 * s}"/>`;
+      svg += `<text x="${L.content.left + 61 * s}" y="${guideY + 4.4 * s}" font-size="${2.7 * s}" fill="#991B1B">ห้ามกากบาท/ขีดฆ่า</text>`;
+      svg += `<text x="${L.content.left + 6 * s}" y="${guideY + 9.2 * s}" font-size="${2.5 * s}" fill="#475569">• ฝนรหัสนักเรียน 5 หลักทางด้านขวาให้ตรงหลัก • ห้ามขีดเขียนทับจุดสี่เหลี่ยมสีดำ 4 มุม</text>`;
+
+      // 4. ส่วนฝนรหัสนักเรียน 5 หลัก
+      svg += `<rect x="${L.idBox.x}" y="${L.idBox.y}" width="${L.idBox.w}" height="${L.idBox.h}" rx="${2 * s}" fill="#FFFFFF" stroke="#0F172A" stroke-width="${0.45 * s}"/>`;
+      svg += `<rect x="${L.idBox.x}" y="${L.idBox.y}" width="${L.idBox.w}" height="${6.5 * s}" rx="${1.5 * s}" fill="#991B1B"/>`;
+      svg += `<text x="${L.idBox.x + L.idBox.w / 2}" y="${L.idBox.y + 4.6 * s}" text-anchor="middle" font-size="${2.9 * s}" font-weight="700" fill="#FEF08A">รหัสนักเรียน (5 หลัก)</text>`;
+
+      for (let d = 0; d < 5; d++) {
+        const bx = L.idBox.startX + d * L.idBox.colStep - (L.idBox.colStep * 0.42);
+        const bw = L.idBox.colStep * 0.84;
+        svg += `<rect x="${bx}" y="${L.idBox.y + 7.4 * s}" width="${bw}" height="${4.6 * s}" fill="#F8FAFC" stroke="#475569" stroke-width="${0.3 * s}"/>`;
+      }
+
+      L.studentIdBubbles.forEach(col => {
+        col.forEach(b => {
+          svg += `<circle cx="${b.xMm}" cy="${b.yMm}" r="${b.rMm}" fill="#FFFFFF" stroke="#000000" stroke-width="${0.38 * s}"/>`;
+          svg += `<text x="${b.xMm}" y="${b.yMm + b.rMm * 0.36}" text-anchor="middle" font-size="${b.rMm * 1.15}" fill="#94A3B8" font-weight="600">${b.value}</text>`;
+        });
+      });
+
+      // 5. ส่วนฝนคำตอบ
+      const A = L.ansArea;
+      for (let col = 0; col < A.numCols; col++) {
+        const colX = L.content.left + col * (A.colW + A.colGap);
+        const colH = A.headerBandH + A.rowsPerCol * A.rowStep + 2.5 * s;
+
+        svg += `<rect x="${colX}" y="${A.top}" width="${A.colW}" height="${colH}" rx="${1.5 * s}" fill="#FFFFFF" stroke="#0F172A" stroke-width="${0.4 * s}"/>`;
+        svg += `<rect x="${colX}" y="${A.top}" width="${A.colW}" height="${A.headerBandH}" rx="${1.2 * s}" fill="#991B1B"/>`;
+        svg += `<text x="${colX + A.numLabelW / 2 + 1 * s}" y="${A.top + A.headerBandH * 0.68}" text-anchor="middle" font-size="${2.7 * s}" font-weight="700" fill="#FEF08A">ข้อ</text>`;
+
+        L.choiceLabels.forEach((lbl, cIdx) => {
+          const hx = colX + A.numLabelW + cIdx * A.choiceStep + A.choiceStep / 2;
+          svg += `<text x="${hx}" y="${A.top + A.headerBandH * 0.68}" text-anchor="middle" font-size="${2.9 * s}" font-weight="700" fill="#FFFFFF">${lbl}</text>`;
+        });
+      }
+
+      L.answerBubbles.forEach(item => {
+        if (Math.floor(item.rowIdx / 5) % 2 === 1) {
+          svg += `<rect x="${item.colX + 0.5 * s}" y="${item.cy - A.rowStep / 2}" width="${A.colW - 1 * s}" height="${A.rowStep}" fill="#F8FAFC"/>`;
+        }
+        svg += `<text x="${item.colX + A.numLabelW * 0.82}" y="${item.cy + 1.1 * s}" text-anchor="end" font-size="${Math.min(3.1 * s, A.rowStep * 0.52)}" font-weight="700" fill="#0F172A">${item.question}</text>`;
+
+        item.choices.forEach(b => {
+          svg += `<circle cx="${b.xMm}" cy="${b.yMm}" r="${b.rMm}" fill="#FFFFFF" stroke="#000000" stroke-width="${0.42 * s}"/>`;
+          svg += `<text x="${b.xMm}" y="${b.yMm + b.rMm * 0.36}" text-anchor="middle" font-size="${b.rMm * 1.08}" fill="#94A3B8" font-weight="600">${b.label}</text>`;
+        });
+      });
+
+      svg += `<text x="${L.pageW / 2}" y="${L.pageH - 3.5 * s}" text-anchor="middle" font-size="${2.4 * s}" fill="#64748B">OMR Smart Answer Sheet • ${escapeXml(exam.examId)} • ${L.totalQuestions} ข้อ (${L.choicesPerQuestion} ตัวเลือก)</text>`;
+      svg += `</svg>`;
+
+      return { svg, layout: L };
+    }
+
+    function renderOMRSheetPreview() {
+      const exam = getSelectedExam('designerExamSelect');
+      const paperSize = document.getElementById('designerPaperSize').value || 'A4';
+      const orgName = document.getElementById('designerOrgName').value.trim() || 'สถานศึกษา / หน่วยงาน';
+      const subtitle = document.getElementById('designerSubtitle').value.trim() || '';
+
+      const { svg, layout } = buildOMRSheetSVG(exam, paperSize, orgName, subtitle);
+      document.getElementById('omrSheetMount').innerHTML = svg;
+
+      const normalizedSummary = {
+        examId: exam.examId,
+        paperSize: layout.paperSize,
+        frameAspectRatio: Number((layout.frame.w / layout.frame.h).toFixed(4)),
+        studentIdSample_Digit1_Val0: layout.studentIdBubbles[0][0],
+        answerSample_Q1: layout.answerBubbles[0].choices.map(c => ({
+          label: c.label, x: c.x, y: c.y, width: c.width, height: c.height
+        })),
+        totalAnswerBubbles: layout.answerBubbles.length * layout.choicesPerQuestion
+      };
+      document.getElementById('coordsJsonPreview').textContent = JSON.stringify(normalizedSummary, null, 2);
+    }
+
+    function printOMRSheet() {
+      renderOMRSheetPreview();
+      window.print();
+    }
+
+    async function downloadOMRSheetPDF() {
+      const exam = getSelectedExam('designerExamSelect');
+      const paperSize = document.getElementById('designerPaperSize').value || 'A4';
+      const svgEl = document.getElementById('omrSheetSvg');
+      if (!svgEl) return;
+
+      Swal.fire({ title: 'กำลังสร้างไฟล์ PDF ความละเอียดสูง...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+      try {
+        const isA5 = paperSize === 'A5';
+        const pageW = isA5 ? 148 : 210;
+        const pageH = isA5 ? 210 : 297;
+        const canvasW = isA5 ? 1240 : 1754;
+        const canvasH = isA5 ? 1754 : 2480;
+
+        const svgData = new XMLSerializer().serializeToString(svgEl);
+        const svgBlob = new Blob([svgData], { type: 'image/svg+xml;charset=utf-8' });
+        const url = URL.createObjectURL(svgBlob);
+
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          canvas.width = canvasW;
+          canvas.height = canvasH;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, canvasW, canvasH);
+          ctx.drawImage(img, 0, 0, canvasW, canvasH);
+          URL.revokeObjectURL(url);
+
+          const imgData = canvas.toDataURL('image/png');
+          const { jsPDF } = window.jspdf;
+          const doc = new jsPDF({
+            orientation: 'portrait',
+            unit: 'mm',
+            format: isA5 ? 'a5' : 'a4'
+          });
+          doc.addImage(imgData, 'PNG', 0, 0, pageW, pageH);
+          doc.save(`OMR_Sheet_${exam.examId}_${paperSize}.pdf`);
+          Swal.close();
+        };
+        img.onerror = () => {
+          URL.revokeObjectURL(url);
+          throw new Error('ไม่สามารถแปลงกระดาษคำตอบเป็นรูปภาพได้');
+        };
+        img.src = url;
+      } catch (err) {
+        Swal.fire('สร้าง PDF ไม่สำเร็จ', err.message, 'error');
+      }
+    }
+
+    // ==================== แท็บที่ 3: กล้องสแกน OMR & REAL-TIME 4-POINT TRACKER ====================
+
+    function loadOpenCVAsync() {
+      if (APP_STATE.cvReady || window.cv) {
+        Swal.fire('พร้อมใช้งานแล้ว', 'OpenCV.js ถูกโหลดเรียบร้อยแล้ว', 'info');
+        return;
+      }
+      const badge = document.getElementById('cvEngineBadge');
+      badge.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-1"></i>กำลังโหลด OpenCV.js...';
+      const script = document.createElement('script');
+      script.async = true;
+      script.src = 'https://docs.opencv.org/4.9.0/opencv.js';
+      script.onload = () => {
+        if (window.cv) {
+          window.cv['onRuntimeInitialized'] = () => {
+            APP_STATE.cvReady = true;
+            badge.innerHTML = '<i class="fa-solid fa-bolt text-amber-500 mr-1"></i>OpenCV.js + Real-Time Tracker';
+          };
+        }
+      };
+      script.onerror = () => {
+        badge.innerHTML = '<i class="fa-solid fa-microchip mr-1"></i>Real-Time 4-Point Tracker';
+      };
+      document.head.appendChild(script);
+    }
+
+    function toggleCameraFacing() {
+      APP_STATE.cameraFacing = APP_STATE.cameraFacing === 'environment' ? 'user' : 'environment';
+      if (APP_STATE.cameraStream) {
+        startCamera();
+      }
+    }
+
+    /**
+     * เปิดกล้องสดพร้อมระบบ fallback อัตโนมัติ (กล้องหลัง -> กล้องมาตรฐาน -> แนะนำโหมดกล้องถ่ายภาพบน GAS)
+     */
+    async function startCamera() {
+      try {
+        stopCamera();
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          throw new Error('เบราว์เซอร์นี้ไม่รองรับการเปิดกล้องสด (getUserMedia)');
+        }
+
+        let stream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: APP_STATE.cameraFacing },
+              width: { ideal: 1280 },
+              height: { ideal: 960 }
+            },
+            audio: false
+          });
+        } catch (constraintErr) {
+          if (constraintErr.name === 'OverconstrainedError' || constraintErr.name === 'NotFoundError') {
+            stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+          } else {
+            throw constraintErr;
+          }
+        }
+
+        APP_STATE.cameraStream = stream;
+        APP_STATE.stableLockFrames = 0;
+
+        const video = document.getElementById('cameraVideo');
+        video.srcObject = stream;
+        await video.play();
+
+        document.getElementById('cameraPlaceholder').classList.add('hidden');
+        document.getElementById('btnCaptureScan').disabled = false;
+        document.getElementById('btnStopCamera').disabled = false;
+
+        // เริ่มวงจรจับจุดมาร์ก 4 มุมแบบเรียลไทม์บนหน้าจอกล้อง (ทุก 160ms)
+        startLiveCornerTrackingLoop();
+      } catch (err) {
+        const isPermDenied = /Permission|NotAllowed|denied/i.test(err.name + ' ' + err.message);
+        if (isPermDenied && isGasEnvironment()) {
+          const res = await Swal.fire({
+            icon: 'info',
+            title: 'Google Apps Script บล็อกกล้องสดใน iframe',
+            html: `
+              <div class="text-left text-xs space-y-2 text-slate-700">
+                <p>เบราว์เซอร์รุ่นใหม่ไม่อนุญาตให้เปิดกล้องสด (Live Stream) ภายใน <code>iframe</code> ของ <strong>script.google.com</strong></p>
+                <p><strong>วิธีใช้งานทันทีบนมือถือ:</strong> กดปุ่มด้านล่างเพื่อเปิด <strong>กล้องหลังถ่ายภาพสแกน</strong> ซึ่งทำงานบน Google Apps Script ได้ 100% และระบบจะจับจุด 4 มุมตรวจคะแนนให้อัตโนมัติทันที!</p>
+                <p class="text-[11px] text-slate-500">* หากต้องการใช้ Live Camera แบบเรียลไทม์ ให้นำไฟล์ <code>Index.html</code> ไปโฮสต์ฟรีบน GitHub Pages/Netlify แล้วใส่ลิงก์ Web App URL ในตัวแปร <code>GAS_API_URL</code></p>
+              </div>
+            `,
+            showCancelButton: true,
+            confirmButtonText: 'เปิดกล้องหลังถ่ายภาพสแกนทันที',
+            cancelButtonText: 'ปิด',
+            confirmButtonColor: '#991B1B'
+          });
+          if (res.isConfirmed) {
+            document.getElementById('omrNativeCameraInput').click();
+          }
+        } else {
+          Swal.fire({
+            icon: 'error',
+            title: 'ไม่สามารถเปิดกล้องสดได้',
+            text: 'กรุณาอนุญาตสิทธิ์กล้องในเบราว์เซอร์ หรือกดปุ่ม "ถ่ายภาพสแกน (กล้องหลัง)" แทน (' + err.message + ')',
+            confirmButtonColor: '#991B1B'
+          });
+        }
+      }
+    }
+
+    function stopCamera() {
+      if (APP_STATE.liveTrackTimer) {
+        clearInterval(APP_STATE.liveTrackTimer);
+        APP_STATE.liveTrackTimer = null;
+      }
+      if (APP_STATE.cameraStream) {
+        APP_STATE.cameraStream.getTracks().forEach(t => t.stop());
+        APP_STATE.cameraStream = null;
+      }
+      const video = document.getElementById('cameraVideo');
+      if (video) video.srcObject = null;
+
+      const overlay = document.getElementById('liveOverlayCanvas');
+      if (overlay) {
+        const ctx = overlay.getContext('2d');
+        ctx.clearRect(0, 0, overlay.width, overlay.height);
+      }
+
+      updateViewfinderLockUI(0, [null, null, null, null]);
+
+      const ph = document.getElementById('cameraPlaceholder');
+      if (ph) ph.classList.remove('hidden');
+      const btnCap = document.getElementById('btnCaptureScan');
+      const btnStop = document.getElementById('btnStopCamera');
+      if (btnCap) btnCap.disabled = true;
+      if (btnStop) btnStop.disabled = true;
+    }
+
+    /**
+     * วงจรจับจุดมาร์ก 4 มุมแบบเรียลไทม์ (Real-Time Marker Tracking Loop)
+     * วาดจุดล็อกสีเขียวและกรอบสี่เหลี่ยมเชื่อม 4 มุมทับบนภาพกล้องสด + สั่ง Auto-Capture เมื่อนิ่งครบ 3 เฟรม
+     */
+    function startLiveCornerTrackingLoop() {
+      if (APP_STATE.liveTrackTimer) clearInterval(APP_STATE.liveTrackTimer);
+
+      const video = document.getElementById('cameraVideo');
+      const work = document.getElementById('liveTrackWorkCanvas');
+      const overlay = document.getElementById('liveOverlayCanvas');
+
+      APP_STATE.liveTrackTimer = setInterval(() => {
+        if (!APP_STATE.cameraStream || !video.videoWidth || !video.videoHeight) return;
+
+        const tw = 420;
+        const th = Math.round(tw * (video.videoHeight / video.videoWidth));
+        work.width = tw;
+        work.height = th;
+        const wCtx = work.getContext('2d', { willReadFrequently: true });
+        wCtx.drawImage(video, 0, 0, tw, th);
+
+        const imgData = wCtx.getImageData(0, 0, tw, th);
+        const gray = toGrayscaleArray(imgData.data, tw, th);
+        const adaptiveOffset = parseInt(document.getElementById('adaptiveOffsetSlider').value, 10) || 14;
+        const bin = adaptiveThresholdBradley(gray, tw, th, 21, adaptiveOffset);
+
+        const track = detectFourCornerMarkers(bin, tw, th);
+
+        overlay.width = tw;
+        overlay.height = th;
+        const oCtx = overlay.getContext('2d');
+        oCtx.clearRect(0, 0, tw, th);
+
+        if (track.allFound) {
+          const [tl, tr, bl, br] = track.corners;
+          oCtx.save();
+          oCtx.beginPath();
+          oCtx.moveTo(tl.x, tl.y);
+          oCtx.lineTo(tr.x, tr.y);
+          oCtx.lineTo(br.x, br.y);
+          oCtx.lineTo(bl.x, bl.y);
+          oCtx.closePath();
+          oCtx.strokeStyle = '#22C55E';
+          oCtx.lineWidth = 4;
+          oCtx.fillStyle = 'rgba(34, 197, 94, 0.12)';
+          oCtx.fill();
+          oCtx.stroke();
+          oCtx.restore();
+        }
+
+        track.corners.forEach((pt, idx) => {
+          if (!pt) return;
+          oCtx.save();
+          oCtx.beginPath();
+          oCtx.arc(pt.x, pt.y, 11, 0, Math.PI * 2);
+          oCtx.fillStyle = 'rgba(34, 197, 94, 0.35)';
+          oCtx.fill();
+          oCtx.strokeStyle = '#22C55E';
+          oCtx.lineWidth = 3;
+          oCtx.stroke();
+          oCtx.fillStyle = '#FFFFFF';
+          oCtx.font = 'bold 10px sans-serif';
+          oCtx.textAlign = 'center';
+          oCtx.fillText(['TL', 'TR', 'BL', 'BR'][idx], pt.x, pt.y + 3.5);
+          oCtx.restore();
+        });
+
+        updateViewfinderLockUI(track.foundCount, track.corners);
+
+        const autoCaptureEnabled = document.getElementById('autoCaptureCheck').checked;
+        if (track.allFound) {
+          APP_STATE.stableLockFrames++;
+          if (autoCaptureEnabled && APP_STATE.stableLockFrames >= 3 && (Date.now() - APP_STATE.lastAutoCaptureTime > 2500)) {
+            APP_STATE.stableLockFrames = 0;
+            APP_STATE.lastAutoCaptureTime = Date.now();
+            captureFromCamera();
+          }
+        } else {
+          APP_STATE.stableLockFrames = 0;
+        }
+      }, 160);
+    }
+
+    function updateViewfinderLockUI(foundCount, corners) {
+      const ids = ['vf-tl', 'vf-tr', 'vf-bl', 'vf-br'];
+      ids.forEach((id, i) => {
+        const el = document.getElementById(id);
+        if (el) el.classList.toggle('detected', Boolean(corners && corners[i]));
+      });
+      const frame = document.getElementById('viewfinderFrame');
+      if (frame) frame.classList.toggle('locked', foundCount === 4);
+
+      const statusEl = document.getElementById('liveLockStatus');
+      if (!statusEl) return;
+      if (foundCount === 4) {
+        statusEl.textContent = '✓ จับจุดครบ 4 มุมแล้ว! กำลังสแกนตรวจอัตโนมัติ...';
+        statusEl.className = 'bg-emerald-600 text-white text-[11px] font-bold px-3 py-1 rounded-full shadow';
+      } else if (foundCount > 0) {
+        statusEl.textContent = `ตรวจพบจุดมาร์กแล้ว ${foundCount}/4 มุม — ขยับให้เห็นครบทั้ง 4 มุม`;
+        statusEl.className = 'bg-amber-600 text-white text-[11px] font-semibold px-3 py-1 rounded-full shadow';
+      } else {
+        statusEl.textContent = 'เล็งจุดสี่เหลี่ยมสีดำ 4 มุมให้อยู่ในกรอบสีเหลือง';
+        statusEl.className = 'bg-slate-900/85 text-gold-300 text-[11px] font-semibold px-3 py-1 rounded-full shadow';
+      }
+    }
+
+    function captureFromCamera() {
+      const video = document.getElementById('cameraVideo');
+      if (!video || !video.videoWidth) return;
+      const srcCanvas = document.getElementById('workSourceCanvas');
+      srcCanvas.width = video.videoWidth;
+      srcCanvas.height = video.videoHeight;
+      const ctx = srcCanvas.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(video, 0, 0, srcCanvas.width, srcCanvas.height);
+      APP_STATE.lastScannedSourceCanvas = srcCanvas;
+      processOMRFromSourceCanvas(srcCanvas);
+    }
+
+    function handleUploadedOMRImage(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const img = new Image();
+        img.onload = () => {
+          const maxDim = 1600;
+          let w = img.width;
+          let h = img.height;
+          if (Math.max(w, h) > maxDim) {
+            const ratio = maxDim / Math.max(w, h);
+            w = Math.round(w * ratio);
+            h = Math.round(h * ratio);
+          }
+          const srcCanvas = document.getElementById('workSourceCanvas');
+          srcCanvas.width = w;
+          srcCanvas.height = h;
+          const ctx = srcCanvas.getContext('2d', { willReadFrequently: true });
+          ctx.drawImage(img, 0, 0, w, h);
+          APP_STATE.lastScannedSourceCanvas = srcCanvas;
+          processOMRFromSourceCanvas(srcCanvas);
+        };
+        img.src = e.target.result;
+      };
+      reader.readAsDataURL(file);
+      event.target.value = '';
+    }
+
+    function reprocessLastScanIfAvailable() {
+      if (APP_STATE.lastScannedSourceCanvas && APP_STATE.lastScannedSourceCanvas.width > 0) {
+        processOMRFromSourceCanvas(APP_STATE.lastScannedSourceCanvas, true);
+      }
+    }
+
+    /**
+     * ==================== อัลกอริทึมประมวลผลภาพ OMR (Computer Vision Core) ====================
+     */
+    function processOMRFromSourceCanvas(srcCanvas, silent = false) {
+      try {
+        const exam = getSelectedExam('scannerExamSelect');
+        const paperSize = document.getElementById('scannerPaperSize').value || 'A4';
+        const layout = computeOMRLayout(exam, paperSize);
+
+        const fillThreshold = (parseInt(document.getElementById('fillThresholdSlider').value, 10) || 36) / 100;
+        const adaptiveOffset = parseInt(document.getElementById('adaptiveOffsetSlider').value, 10) || 14;
+        const useAutoMarkers = document.getElementById('autoMarkerDetectCheck').checked;
+
+        const sw = srcCanvas.width;
+        const sh = srcCanvas.height;
+        const sCtx = srcCanvas.getContext('2d', { willReadFrequently: true });
+        const srcImgData = sCtx.getImageData(0, 0, sw, sh);
+
+        // 1 & 2: Grayscale + Bradley-Roth Adaptive Thresholding
+        const gray = toGrayscaleArray(srcImgData.data, sw, sh);
+        const binary = adaptiveThresholdBradley(gray, sw, sh, Math.max(15, Math.round(sw / 24)), adaptiveOffset);
+
+        // 3: ตรวจจับจุดมาร์ก 4 มุม (Alignment Markers) พร้อมตรวจสอบ Quiet Zone สีขาวรอบจุด
+        let corners;
+        let markersFound = false;
+        let foundCount = 0;
+        if (useAutoMarkers) {
+          const track = detectFourCornerMarkers(binary, sw, sh);
+          foundCount = track.foundCount;
+          if (track.allFound) {
+            corners = track.corners;
+            markersFound = true;
+          }
+        }
+        if (!corners) {
+          const padX = sw * 0.06;
+          const padY = sh * 0.045;
+          corners = [
+            { x: padX, y: padY },
+            { x: sw - padX, y: padY },
+            { x: padX, y: sh - padY },
+            { x: sw - padX, y: sh - padY }
+          ];
+        }
+
+        // 4: Perspective Correction (Homography 8-DOF) ดึงภาพกระดาษคำตอบให้ตรงเป๊ะ
+        const rectW = 1000;
+        const rectH = Math.round(rectW * (layout.frame.h / layout.frame.w));
+        const rectCanvas = document.getElementById('workRectifiedCanvas');
+        rectCanvas.width = rectW;
+        rectCanvas.height = rectH;
+
+        const dstCorners = [
+          { x: 0, y: 0 },
+          { x: rectW - 1, y: 0 },
+          { x: 0, y: rectH - 1 },
+          { x: rectW - 1, y: rectH - 1 }
+        ];
+        const H_inv = computeHomographyMatrix(dstCorners, corners);
+        warpPerspectiveBilinear(srcImgData, sw, sh, rectCanvas, rectW, rectH, H_inv);
+
+        // 5: คำนวณความเข้มพิกเซลสีดำ (Dark Pixel Ratio) ในทุกวงกลม
+        const rCtx = rectCanvas.getContext('2d', { willReadFrequently: true });
+        const rectImgData = rCtx.getImageData(0, 0, rectW, rectH);
+        const rectGray = toGrayscaleArray(rectImgData.data, rectW, rectH);
+        const rectBin = adaptiveThresholdBradley(rectGray, rectW, rectH, 35, adaptiveOffset);
+
+        // อ่านรหัสนักเรียน 5 หลัก
+        let detectedStudentId = '';
+        const idOverlayMarks = [];
+        layout.studentIdBubbles.forEach(col => {
+          let bestVal = -1;
+          let bestRatio = 0;
+          let bestBubble = null;
+          col.forEach(b => {
+            const ratio = measureBubbleDarkRatio(rectBin, rectW, rectH, b.x * rectW, b.y * rectH, b.r * rectW);
+            if (ratio > bestRatio) {
+              bestRatio = ratio;
+              bestVal = b.value;
+              bestBubble = b;
+            }
+          });
+          if (bestRatio >= fillThreshold && bestBubble) {
+            detectedStudentId += String(bestVal);
+            idOverlayMarks.push(bestBubble);
+          } else {
+            detectedStudentId += '0';
+          }
+        });
+
+        // ตรวจคำตอบทุกข้อเทียบกับเฉลย
+        const answerKey = exam.answerKey || {};
+        const scorePerItem = Number(exam.scorePerItem) || 1;
+        const studentAnswers = {};
+        let correctCount = 0, wrongCount = 0, blankCount = 0, multipleCount = 0;
+
+        const outCanvas = document.getElementById('resultOverlayCanvas');
+        outCanvas.width = rectW;
+        outCanvas.height = rectH;
+        const oCtx = outCanvas.getContext('2d');
+        oCtx.drawImage(rectCanvas, 0, 0);
+
+        if (markersFound) {
+          [[10, 10], [rectW - 10, 10], [10, rectH - 10], [rectW - 10, rectH - 10]].forEach(([mx, my]) => {
+            drawRing(oCtx, mx, my, 12, '#22C55E', 4);
+          });
+        }
+
+        idOverlayMarks.forEach(b => {
+          drawRing(oCtx, b.x * rectW, b.y * rectH, b.r * rectW * 1.15, '#2563EB', 3.5);
+        });
+
+        layout.answerBubbles.forEach(item => {
+          const qStr = String(item.question);
+          const keyIdx = answerKey[qStr] !== undefined ? Number(answerKey[qStr]) : -1;
+          const markedChoices = [];
+
+          item.choices.forEach(b => {
+            const ratio = measureBubbleDarkRatio(rectBin, rectW, rectH, b.x * rectW, b.y * rectH, b.r * rectW);
+            if (ratio >= fillThreshold) {
+              markedChoices.push({ bubble: b, ratio });
+            }
+          });
+
+          if (markedChoices.length === 0) {
+            studentAnswers[qStr] = 'BLANK';
+            blankCount++;
+            if (keyIdx >= 0 && item.choices[keyIdx]) {
+              const kb = item.choices[keyIdx];
+              drawRing(oCtx, kb.x * rectW, kb.y * rectH, kb.r * rectW * 1.25, '#F59E0B', 4.5);
+            }
+          } else if (markedChoices.length > 1) {
+            studentAnswers[qStr] = 'MULTI';
+            multipleCount++;
+            markedChoices.forEach(m => {
+              drawRing(oCtx, m.bubble.x * rectW, m.bubble.y * rectH, m.bubble.r * rectW * 1.2, '#DC2626', 4.5);
+            });
+            if (keyIdx >= 0 && item.choices[keyIdx]) {
+              const kb = item.choices[keyIdx];
+              drawRing(oCtx, kb.x * rectW, kb.y * rectH, kb.r * rectW * 1.35, '#F59E0B', 3.5);
+            }
+          } else {
+            const chosenIdx = markedChoices[0].bubble.choiceIndex;
+            const chosenBubble = markedChoices[0].bubble;
+            studentAnswers[qStr] = chosenIdx;
+
+            if (keyIdx >= 0 && chosenIdx === keyIdx) {
+              correctCount++;
+              drawRing(oCtx, chosenBubble.x * rectW, chosenBubble.y * rectH, chosenBubble.r * rectW * 1.25, '#16A34A', 5);
+            } else {
+              wrongCount++;
+              drawRing(oCtx, chosenBubble.x * rectW, chosenBubble.y * rectH, chosenBubble.r * rectW * 1.25, '#DC2626', 5);
+              if (keyIdx >= 0 && item.choices[keyIdx]) {
+                const kb = item.choices[keyIdx];
+                drawRing(oCtx, kb.x * rectW, kb.y * rectH, kb.r * rectW * 1.25, '#F59E0B', 4.5);
+              }
+            }
+          }
+        });
+
+        const totalKeyed = Object.keys(answerKey).length || exam.totalQuestions;
+        const score = Number((correctCount * scorePerItem).toFixed(2));
+        const totalScore = Number((totalKeyed * scorePerItem).toFixed(2));
+        const pct = totalScore > 0 ? ((score / totalScore) * 100).toFixed(1) : '0.0';
+
+        outCanvas.classList.remove('hidden');
+        document.getElementById('resultEmptyPlaceholder').classList.add('hidden');
+        document.getElementById('scanResultSummary').classList.remove('hidden');
+
+        document.getElementById('resScoreDisplay').textContent = `${score} / ${totalScore}`;
+        document.getElementById('resPercentDisplay').textContent = `ร้อยละ ${pct}% • ${markersFound ? 'ล็อกจุด 4/4 มุมสำเร็จ' : `พบจุด ${foundCount}/4 (โหมดกรอบภาพ)`}`;
+        document.getElementById('resStudentIdInput').value = detectedStudentId;
+        lookupStudentNameLive();
+
+        document.getElementById('resBreakdownBadges').innerHTML = `
+          <span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">ถูก ${correctCount}</span>
+          <span class="px-2 py-0.5 rounded bg-red-100 text-red-800">ผิด ${wrongCount}</span>
+          <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-800">ไม่ตอบ ${blankCount}</span>
+          <span class="px-2 py-0.5 rounded bg-rose-100 text-rose-800">ฝนเกิน/โมฆะ ${multipleCount}</span>
+        `;
+
+        APP_STATE.lastScanReport = {
+          examId: exam.examId,
+          score,
+          totalScore,
+          studentAnswers
+        };
+
+        if (!silent) {
+          playSuccessBeep();
+        }
+      } catch (err) {
+        Swal.fire('ประมวลผลภาพไม่สำเร็จ', err.message, 'error');
+      }
+    }
+
+    function toGrayscaleArray(rgba, w, h) {
+      const gray = new Uint8Array(w * h);
+      for (let i = 0, p = 0; i < gray.length; i++, p += 4) {
+        gray[i] = (rgba[p] * 77 + rgba[p + 1] * 150 + rgba[p + 2] * 29) >> 8;
+      }
+      return gray;
+    }
+
+    function adaptiveThresholdBradley(gray, w, h, windowSize, tPercent) {
+      const integral = new Uint32Array(w * h);
+      for (let y = 0; y < h; y++) {
+        let rowSum = 0;
+        const rowOffset = y * w;
+        for (let x = 0; x < w; x++) {
+          rowSum += gray[rowOffset + x];
+          integral[rowOffset + x] = y === 0 ? rowSum : integral[rowOffset - w + x] + rowSum;
+        }
+      }
+
+      const bin = new Uint8Array(w * h);
+      const half = Math.max(4, windowSize >> 1);
+      const factor = (100 - tPercent) / 100;
+
+      for (let y = 0; y < h; y++) {
+        const y1 = Math.max(0, y - half);
+        const y2 = Math.min(h - 1, y + half);
+        const rowOffset = y * w;
+        for (let x = 0; x < w; x++) {
+          const x1 = Math.max(0, x - half);
+          const x2 = Math.min(w - 1, x + half);
+          const count = (x2 - x1 + 1) * (y2 - y1 + 1);
+
+          let sum = integral[y2 * w + x2];
+          if (y1 > 0) sum -= integral[(y1 - 1) * w + x2];
+          if (x1 > 0) sum -= integral[y2 * w + (x1 - 1)];
+          if (y1 > 0 && x1 > 0) sum += integral[(y1 - 1) * w + (x1 - 1)];
+
+          const val = gray[rowOffset + x];
+          bin[rowOffset + x] = (val * count < sum * factor && val < 185) ? 1 : 0;
+        }
+      }
+      return bin;
+    }
+
+    /**
+     * ตัวตรวจจับจุดมาร์กสี่เหลี่ยมสีดำ 4 มุม (Quiet-Zone Verified Fiducial Detector)
+     * ตรวจสอบทั้งขนาด อัตราส่วน ความทึบ (Solidity) และขอบสีขาวรอบจุด (Quiet Zone)
+     * เพื่อป้องกันไม่ให้เงาโต๊ะหรือขอบภาพหลอกระบบ และคืนค่าจุดที่พบได้แม้พบเพียงบางมุม
+     */
+    function detectFourCornerMarkers(bin, w, h) {
+      const qW = Math.floor(w * 0.36);
+      const qH = Math.floor(h * 0.32);
+      const regions = [
+        { x0: 0, y0: 0, x1: qW, y1: qH, anchorX: 0, anchorY: 0 },
+        { x0: w - qW, y0: 0, x1: w, y1: qH, anchorX: w, anchorY: 0 },
+        { x0: 0, y0: h - qH, x1: qW, y1: h, anchorX: 0, anchorY: h },
+        { x0: w - qW, y0: h - qH, x1: w, y1: h, anchorX: w, anchorY: h }
+      ];
+
+      const minArea = Math.max(36, Math.floor((w * h) * 0.00022));
+      const maxArea = Math.floor((w * h) * 0.02);
+      const visited = new Uint8Array(w * h);
+      const corners = [null, null, null, null];
+      let foundCount = 0;
+
+      regions.forEach((reg, rIdx) => {
+        let bestCandidate = null;
+        let bestScore = -1;
+
+        for (let y = reg.y0 + 2; y < reg.y1 - 2; y += 2) {
+          for (let x = reg.x0 + 2; x < reg.x1 - 2; x += 2) {
+            const idx = y * w + x;
+            if (bin[idx] !== 1 || visited[idx]) continue;
+
+            const queue = [idx];
+            visited[idx] = 1;
+            let area = 0, sumX = 0, sumY = 0;
+            let minX = x, maxX = x, minY = y, maxY = y;
+
+            let head = 0;
+            while (head < queue.length) {
+              const cur = queue[head++];
+              const cy = Math.floor(cur / w);
+              const cx = cur - cy * w;
+              area++;
+              sumX += cx;
+              sumY += cy;
+              if (cx < minX) minX = cx;
+              if (cx > maxX) maxX = cx;
+              if (cy < minY) minY = cy;
+              if (cy > maxY) maxY = cy;
+              if (area > maxArea) break;
+
+              const neighbors = [cur - 1, cur + 1, cur - w, cur + w];
+              for (let n = 0; n < 4; n++) {
+                const ni = neighbors[n];
+                if (ni < 0 || ni >= w * h || visited[ni] || bin[ni] !== 1) continue;
+                const ny = Math.floor(ni / w);
+                const nx = ni - ny * w;
+                if (nx >= reg.x0 && nx < reg.x1 && ny >= reg.y0 && ny < reg.y1) {
+                  visited[ni] = 1;
+                  queue.push(ni);
+                }
+              }
+            }
+
+            if (area >= minArea && area <= maxArea) {
+              const bw = maxX - minX + 1;
+              const bh = maxY - minY + 1;
+              const aspect = bw / bh;
+              const solidity = area / (bw * bh);
+
+              if (aspect >= 0.55 && aspect <= 1.8 && solidity >= 0.58) {
+                const pad = Math.max(2, Math.round(Math.min(bw, bh) * 0.25));
+                let ringTotal = 0, ringWhite = 0;
+                const rx0 = Math.max(0, minX - pad), rx1 = Math.min(w - 1, maxX + pad);
+                const ry0 = Math.max(0, minY - pad), ry1 = Math.min(h - 1, maxY + pad);
+                for (let rx = rx0; rx <= rx1; rx += 2) {
+                  ringTotal += 2;
+                  if (bin[ry0 * w + rx] === 0) ringWhite++;
+                  if (bin[ry1 * w + rx] === 0) ringWhite++;
+                }
+                for (let ry = ry0; ry <= ry1; ry += 2) {
+                  ringTotal += 2;
+                  if (bin[ry * w + rx0] === 0) ringWhite++;
+                  if (bin[ry * w + rx1] === 0) ringWhite++;
+                }
+                const whiteRatio = ringTotal > 0 ? ringWhite / ringTotal : 0;
+                if (whiteRatio < 0.55) continue;
+
+                const cx = sumX / area;
+                const cy = sumY / area;
+                const distToCorner = Math.hypot(cx - reg.anchorX, cy - reg.anchorY);
+                const score = solidity * 120 + whiteRatio * 60 + Math.sqrt(area) * 0.8 - distToCorner * 0.12;
+                if (score > bestScore) {
+                  bestScore = score;
+                  bestCandidate = { x: cx, y: cy };
+                }
+              }
+            }
+          }
+        }
+
+        if (bestCandidate) {
+          corners[rIdx] = bestCandidate;
+          foundCount++;
+        }
+      });
+
+      let allFound = foundCount === 4;
+      if (allFound) {
+        const [tl, tr, bl, br] = corners;
+        const topW = tr.x - tl.x;
+        const botW = br.x - bl.x;
+        const leftH = bl.y - tl.y;
+        const rightH = br.y - tr.y;
+        if (
+          topW < w * 0.25 || botW < w * 0.25 ||
+          leftH < h * 0.25 || rightH < h * 0.25 ||
+          topW / botW > 1.8 || botW / topW > 1.8 ||
+          leftH / rightH > 1.8 || rightH / leftH > 1.8
+        ) {
+          allFound = false;
+        }
+      }
+
+      return { corners, foundCount, allFound };
+    }
+
+    function computeHomographyMatrix(src, dst) {
+      const A = [];
+      const B = [];
+      for (let i = 0; i < 4; i++) {
+        const sx = src[i].x, sy = src[i].y;
+        const dx = dst[i].x, dy = dst[i].y;
+        A.push([sx, sy, 1, 0, 0, 0, -dx * sx, -dx * sy]);
+        B.push(dx);
+        A.push([0, 0, 0, sx, sy, 1, -dy * sx, -dy * sy]);
+        B.push(dy);
+      }
+      const h = solveLinearSystem(A, B);
+      return [h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], 1];
+    }
+
+    function solveLinearSystem(A, B) {
+      const n = B.length;
+      const M = A.map((row, i) => [...row, B[i]]);
+      for (let col = 0; col < n; col++) {
+        let maxRow = col;
+        for (let r = col + 1; r < n; r++) {
+          if (Math.abs(M[r][col]) > Math.abs(M[maxRow][col])) maxRow = r;
+        }
+        [M[col], M[maxRow]] = [M[maxRow], M[col]];
+        const pivot = M[col][col] || 1e-12;
+        for (let j = col; j <= n; j++) M[col][j] /= pivot;
+        for (let r = 0; r < n; r++) {
+          if (r === col) continue;
+          const factor = M[r][col];
+          for (let j = col; j <= n; j++) M[r][j] -= factor * M[col][j];
+        }
+      }
+      return M.map(row => row[n]);
+    }
+
+    function warpPerspectiveBilinear(srcImgData, sw, sh, dstCanvas, dw, dh, H) {
+      const dCtx = dstCanvas.getContext('2d', { willReadFrequently: true });
+      const dstImg = dCtx.createImageData(dw, dh);
+      const src = srcImgData.data;
+      const dst = dstImg.data;
+
+      for (let y = 0; y < dh; y++) {
+        for (let x = 0; x < dw; x++) {
+          const denom = H[6] * x + H[7] * y + H[8];
+          const sx = (H[0] * x + H[1] * y + H[2]) / denom;
+          const sy = (H[3] * x + H[4] * y + H[5]) / denom;
+
+          const dIdx = (y * dw + x) * 4;
+          const x0 = Math.floor(sx);
+          const y0 = Math.floor(sy);
+          if (x0 >= 0 && x0 < sw - 1 && y0 >= 0 && y0 < sh - 1) {
+            const dx = sx - x0;
+            const dy = sy - y0;
+            const i00 = (y0 * sw + x0) * 4;
+            const i10 = i00 + 4;
+            const i01 = i00 + sw * 4;
+            const i11 = i01 + 4;
+
+            for (let c = 0; c < 3; c++) {
+              const top = src[i00 + c] * (1 - dx) + src[i10 + c] * dx;
+              const bot = src[i01 + c] * (1 - dx) + src[i11 + c] * dx;
+              dst[dIdx + c] = top * (1 - dy) + bot * dy;
+            }
+            dst[dIdx + 3] = 255;
+          } else {
+            dst[dIdx] = 255; dst[dIdx + 1] = 255; dst[dIdx + 2] = 255; dst[dIdx + 3] = 255;
+          }
+        }
+      }
+      dCtx.putImageData(dstImg, 0, 0);
+    }
+
+    function measureBubbleDarkRatio(bin, w, h, cx, cy, r) {
+      const innerR = Math.max(2, r * 0.72);
+      const rSq = innerR * innerR;
+      const xMin = Math.max(0, Math.floor(cx - innerR));
+      const xMax = Math.min(w - 1, Math.ceil(cx + innerR));
+      const yMin = Math.max(0, Math.floor(cy - innerR));
+      const yMax = Math.min(h - 1, Math.ceil(cy + innerR));
+
+      let dark = 0, total = 0;
+      for (let y = yMin; y <= yMax; y++) {
+        const dy = y - cy;
+        const rowOff = y * w;
+        for (let x = xMin; x <= xMax; x++) {
+          const dx = x - cx;
+          if (dx * dx + dy * dy <= rSq) {
+            total++;
+            if (bin[rowOff + x] === 1) dark++;
+          }
+        }
+      }
+      return total > 0 ? dark / total : 0;
+    }
+
+    function drawRing(ctx, x, y, r, color, lineWidth) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = lineWidth;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    function playSuccessBeep() {
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(1046.5, ctx.currentTime);
+        gain.gain.setValueAtTime(0.15, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.16);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.17);
+      } catch (e) {}
+    }
+
+    function lookupStudentNameLive() {
+      const sid = document.getElementById('resStudentIdInput').value.trim();
+      const found = APP_STATE.students.find(s => String(s.studentId).trim() === sid);
+      if (found) {
+        document.getElementById('resStudentNameInput').value = found.studentName;
+      }
+    }
+
+    async function saveCurrentScanResult(overwrite = false) {
+      if (!APP_STATE.lastScanReport) return;
+      const studentId = document.getElementById('resStudentIdInput').value.trim() || '00000';
+      const studentName = document.getElementById('resStudentNameInput').value.trim();
+
+      Swal.fire({ title: 'กำลังบันทึกคะแนน...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+      try {
+        const res = await callGas('saveScanResult', {
+          examId: APP_STATE.lastScanReport.examId,
+          studentId,
+          studentName,
+          score: APP_STATE.lastScanReport.score,
+          totalScore: APP_STATE.lastScanReport.totalScore,
+          studentAnswers: APP_STATE.lastScanReport.studentAnswers,
+          overwriteDuplicate: overwrite
+        });
+
+        if (!res.success && res.isDuplicate) {
+          const conf = await Swal.fire({
+            icon: 'warning',
+            title: 'ตรวจพบการสแกนซ้ำ!',
+            text: res.error,
+            showCancelButton: true,
+            confirmButtonText: 'บันทึกทับคะแนนเดิม',
+            cancelButtonText: 'ยกเลิก',
+            confirmButtonColor: '#991B1B'
+          });
+          if (conf.isConfirmed) {
+            return saveCurrentScanResult(true);
+          }
+          return;
+        }
+
+        if (!res.success) throw new Error(res.error);
+
+        document.getElementById('scanResultSummary').classList.add('hidden');
+        document.getElementById('resultOverlayCanvas').classList.add('hidden');
+        document.getElementById('resultEmptyPlaceholder').classList.remove('hidden');
+        APP_STATE.lastScanReport = null;
+
+        Swal.fire({
+          icon: 'success',
+          title: 'บันทึกคะแนนแล้ว!',
+          text: `${res.studentName} (${studentId}) — พร้อมสแกนคนต่อไป`,
+          timer: 1800,
+          showConfirmButton: false
+        });
+      } catch (err) {
+        Swal.fire('บันทึกไม่สำเร็จ', err.message, 'error');
+      }
+    }
+
+    // ==================== แท็บที่ 4: สรุปผลคะแนนและวิเคราะห์ข้อสอบ ====================
+
+    async function loadDashboardData() {
+      const examId = document.getElementById('dashboardExamSelect').value;
+      if (!examId) {
+        APP_STATE.dashboardResults = [];
+        computeAndRenderDashboard(null, []);
+        return;
+      }
+      const exam = APP_STATE.exams.find(e => e.examId === examId);
+      try {
+        const res = await callGas('getExamResults', examId);
+        if (!res.success) throw new Error(res.error);
+        APP_STATE.dashboardResults = res.results || [];
+        computeAndRenderDashboard(exam, APP_STATE.dashboardResults);
+      } catch (err) {
+        Swal.fire('โหลดผลคะแนนไม่สำเร็จ', err.message, 'error');
+      }
+    }
+
+    function computeAndRenderDashboard(exam, results) {
+      const n = results.length;
+      document.getElementById('statCount').textContent = n;
+
+      if (n === 0) {
+        document.getElementById('statMean').textContent = '0.00';
+        document.getElementById('statSD').textContent = '0.00';
+        document.getElementById('statMax').textContent = '0';
+        document.getElementById('statMin').textContent = '0';
+      } else {
+        const scores = results.map(r => Number(r.score) || 0);
+        const sum = scores.reduce((a, b) => a + b, 0);
+        const mean = sum / n;
+        const variance = scores.reduce((acc, v) => acc + Math.pow(v - mean, 2), 0) / n;
+        const sd = Math.sqrt(variance);
+
+        document.getElementById('statMean').textContent = mean.toFixed(2);
+        document.getElementById('statSD').textContent = sd.toFixed(2);
+        document.getElementById('statMax').textContent = Math.max(...scores);
+        document.getElementById('statMin').textContent = Math.min(...scores);
+      }
+
+      renderResultsTable();
+      computeItemAnalysis(exam, results);
+    }
+
+    function renderResultsTable() {
+      const tbody = document.getElementById('resultsTableBody');
+      const q = (document.getElementById('dashboardSearchInput').value || '').trim().toLowerCase();
+      const filtered = APP_STATE.dashboardResults.filter(r =>
+        !q || String(r.studentId).toLowerCase().includes(q) || String(r.studentName).toLowerCase().includes(q)
+      );
+
+      if (filtered.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="7" class="p-6 text-center text-slate-400">ยังไม่มีข้อมูลคะแนนสำหรับชุดข้อสอบนี้</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = filtered.map((r, idx) => {
+        const pct = r.totalScore > 0 ? ((r.score / r.totalScore) * 100).toFixed(1) : '0.0';
+        const badgeClass = Number(pct) >= 80 ? 'bg-emerald-100 text-emerald-800'
+          : Number(pct) >= 50 ? 'bg-gold-100 text-amber-800'
+          : 'bg-rose-100 text-rose-800';
+        return `
+          <tr class="hover:bg-slate-50">
+            <td class="px-4 py-2.5 text-center text-slate-500">${idx + 1}</td>
+            <td class="px-4 py-2.5 font-mono font-semibold text-crimson-900">${escapeHtml(r.studentId)}</td>
+            <td class="px-4 py-2.5 font-medium text-slate-800">${escapeHtml(r.studentName)}</td>
+            <td class="px-4 py-2.5 text-center font-bold text-slate-900">${r.score} / ${r.totalScore}</td>
+            <td class="px-4 py-2.5 text-center"><span class="px-2 py-0.5 rounded-full text-xs font-bold ${badgeClass}">${pct}%</span></td>
+            <td class="px-4 py-2.5 text-xs text-slate-500">${escapeHtml(r.scannedAt)}</td>
+            <td class="px-4 py-2.5 text-center">
+              <button onclick="deleteScanResultAction('${escapeAttr(r.scanId)}')" class="text-rose-600 hover:bg-rose-50 px-2 py-1 rounded-lg text-xs" title="ลบรายการ">
+                <i class="fa-solid fa-trash"></i>
+              </button>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    async function deleteScanResultAction(scanId) {
+      const conf = await Swal.fire({
+        icon: 'warning',
+        title: 'ลบรายการผลคะแนน?',
+        showCancelButton: true,
+        confirmButtonText: 'ลบ',
+        cancelButtonText: 'ยกเลิก',
+        confirmButtonColor: '#DC2626'
+      });
+      if (!conf.isConfirmed) return;
+
+      try {
+        const res = await callGas('deleteScanResult', scanId);
+        if (!res.success) throw new Error(res.error);
+        loadDashboardData();
+      } catch (err) {
+        Swal.fire('ลบไม่สำเร็จ', err.message, 'error');
+      }
+    }
+
+    function computeItemAnalysis(exam, results) {
+      const tbody = document.getElementById('itemAnalysisTableBody');
+      const canvas = document.getElementById('itemAnalysisChart');
+
+      if (!exam || results.length === 0) {
+        APP_STATE.itemAnalysisData = [];
+        tbody.innerHTML = '<tr><td colspan="8" class="p-6 text-center text-slate-400">ยังไม่มีข้อมูลผลสอบสำหรับวิเคราะห์รายข้อ</td></tr>';
+        if (APP_STATE.chartInstance) {
+          APP_STATE.chartInstance.destroy();
+          APP_STATE.chartInstance = null;
+        }
+        return;
+      }
+
+      const labels = CHOICE_LABELS[exam.choiceStyle || 'TH'] || CHOICE_LABELS.TH;
+      const choicesCount = exam.choicesPerQuestion || 4;
+      const totalQ = exam.totalQuestions || 20;
+      const n = results.length;
+      const rows = [];
+
+      for (let q = 1; q <= totalQ; q++) {
+        const qStr = String(q);
+        const keyIdx = exam.answerKey && exam.answerKey[qStr] !== undefined ? Number(exam.answerKey[qStr]) : -1;
+        const meta = exam.questionMeta && exam.questionMeta[qStr] ? exam.questionMeta[qStr] : null;
+
+        let correct = 0, wrong = 0, blankOrMulti = 0;
+        const dist = new Array(choicesCount).fill(0);
+
+        results.forEach(r => {
+          const ans = r.studentAnswers ? r.studentAnswers[qStr] : 'BLANK';
+          if (ans === 'BLANK' || ans === 'MULTI' || ans === undefined || ans === null) {
+            blankOrMulti++;
+          } else {
+            const ansIdx = Number(ans);
+            if (ansIdx >= 0 && ansIdx < choicesCount) dist[ansIdx]++;
+            if (keyIdx >= 0 && ansIdx === keyIdx) correct++;
+            else wrong++;
+          }
+        });
+
+        const pct = n > 0 ? Number(((correct / n) * 100).toFixed(1)) : 0;
+        rows.push({
+          question: q,
+          keyLabel: keyIdx >= 0 ? labels[keyIdx] : '-',
+          metaText: meta ? `${meta.code ? '[' + meta.code + '] ' : ''}${meta.standard || ''}`.trim() : '-',
+          correct,
+          wrong,
+          blankOrMulti,
+          pct,
+          pValue: (correct / n).toFixed(2),
+          distText: dist.map((cnt, i) => `${labels[i]}:${cnt}`).join(' | ')
+        });
+      }
+
+      APP_STATE.itemAnalysisData = rows;
+
+      tbody.innerHTML = rows.map(r => {
+        const color = r.pct >= 70 ? 'text-emerald-700 font-bold' : r.pct >= 40 ? 'text-amber-700 font-bold' : 'text-red-700 font-bold';
+        return `
+          <tr class="hover:bg-slate-50">
+            <td class="px-3 py-2 text-center font-bold">${r.question}</td>
+            <td class="px-3 py-2 text-center"><span class="px-2 py-0.5 rounded bg-crimson-100 text-crimson-800 font-bold">${r.keyLabel}</span></td>
+            <td class="px-3 py-2 text-slate-600">${escapeHtml(r.metaText)}</td>
+            <td class="px-3 py-2 text-center">${r.correct}</td>
+            <td class="px-3 py-2 text-center ${color}">${r.pct}% (${r.pValue})</td>
+            <td class="px-3 py-2 text-center text-rose-600">${r.wrong}</td>
+            <td class="px-3 py-2 text-center text-slate-500">${r.blankOrMulti}</td>
+            <td class="px-3 py-2 font-mono text-[11px] text-slate-600">${r.distText}</td>
+          </tr>
+        `;
+      }).join('');
+
+      if (APP_STATE.chartInstance) {
+        APP_STATE.chartInstance.destroy();
+      }
+      APP_STATE.chartInstance = new Chart(canvas.getContext('2d'), {
+        type: 'bar',
+        data: {
+          labels: rows.map(r => 'ข้อ ' + r.question),
+          datasets: [{
+            label: '% นักเรียนที่ตอบถูก',
+            data: rows.map(r => r.pct),
+            backgroundColor: rows.map(r => r.pct >= 70 ? '#10B981' : r.pct >= 40 ? '#F59E0B' : '#DC2626'),
+            borderRadius: 4
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: {
+            y: { beginAtZero: true, max: 100, ticks: { callback: v => v + '%' } }
+          },
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              callbacks: {
+                label: (ctx) => `ตอบถูก ${ctx.parsed.y}% (${rows[ctx.dataIndex].correct}/${n} คน)`
+              }
+            }
+          }
+        }
+      });
+    }
+
+    function exportDashboardCSV() {
+      const examId = document.getElementById('dashboardExamSelect').value;
+      if (!APP_STATE.dashboardResults.length) {
+        Swal.fire('ไม่มีข้อมูล', 'ยังไม่มีผลคะแนนสำหรับส่งออก', 'info');
+        return;
+      }
+      const header = ['ลำดับ', 'รหัสชุดข้อสอบ', 'รหัสนักเรียน', 'ชื่อ-นามสกุล', 'คะแนนที่ได้', 'คะแนนเต็ม', 'ร้อยละ', 'เวลาที่สแกน'];
+      const lines = [header.join(',')];
+      APP_STATE.dashboardResults.forEach((r, idx) => {
+        const pct = r.totalScore > 0 ? ((r.score / r.totalScore) * 100).toFixed(2) : '0.00';
+        lines.push([
+          idx + 1,
+          csvCell(r.examId),
+          csvCell(r.studentId),
+          csvCell(r.studentName),
+          r.score,
+          r.totalScore,
+          pct,
+          csvCell(r.scannedAt)
+        ].join(','));
+      });
+
+      const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `OMR_Results_${examId || 'Export'}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    function exportDashboardExcel() {
+      const examId = document.getElementById('dashboardExamSelect').value;
+      if (!APP_STATE.dashboardResults.length) {
+        Swal.fire('ไม่มีข้อมูล', 'ยังไม่มีผลคะแนนสำหรับส่งออก', 'info');
+        return;
+      }
+      const wb = XLSX.utils.book_new();
+
+      const scoreRows = APP_STATE.dashboardResults.map((r, idx) => ({
+        'ลำดับ': idx + 1,
+        'รหัสชุดข้อสอบ': r.examId,
+        'รหัสนักเรียน': r.studentId,
+        'ชื่อ-นามสกุล': r.studentName,
+        'คะแนนที่ได้': r.score,
+        'คะแนนเต็ม': r.totalScore,
+        'ร้อยละ (%)': r.totalScore > 0 ? Number(((r.score / r.totalScore) * 100).toFixed(2)) : 0,
+        'เวลาที่สแกน': r.scannedAt
+      }));
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(scoreRows), 'คะแนนนักเรียน');
+
+      if (APP_STATE.itemAnalysisData.length > 0) {
+        const itemRows = APP_STATE.itemAnalysisData.map(it => ({
+          'ข้อที่': it.question,
+          'เฉลย': it.keyLabel,
+          'ตัวชี้วัด': it.metaText,
+          'ตอบถูก (คน)': it.correct,
+          'ร้อยละที่ตอบถูก (%)': it.pct,
+          'ค่าความยากง่าย (p)': Number(it.pValue),
+          'ตอบผิด (คน)': it.wrong,
+          'ไม่ตอบ/โมฆะ': it.blankOrMulti,
+          'การแจกแจงตัวเลือก': it.distText
+        }));
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(itemRows), 'วิเคราะห์รายข้อ');
+      }
+
+      XLSX.writeFile(wb, `OMR_Report_${examId || 'Export'}.xlsx`);
+    }
+
+    // ==================== Modal จัดการรายชื่อนักเรียน ====================
+
+    function openStudentsModal() {
+      const modal = document.getElementById('studentsModal');
+      const lines = APP_STATE.students.map(s => [s.studentId, s.studentName, s.classroom, s.seatNumber].join(','));
+      document.getElementById('studentsBulkTextarea').value = lines.join('\n');
+      document.getElementById('modalStudentSummary').textContent = `มีนักเรียนในระบบ ${APP_STATE.students.length} คน`;
+      modal.classList.remove('hidden');
+    }
+
+    function closeStudentsModal() {
+      document.getElementById('studentsModal').classList.add('hidden');
+    }
+
+    async function saveStudentsBulkAction() {
+      const raw = document.getElementById('studentsBulkTextarea').value.trim();
+      if (!raw) {
+        Swal.fire('กรุณากรอกรายชื่อ', 'วางข้อมูลรหัสนักเรียนและชื่อก่อนบันทึก', 'warning');
+        return;
+      }
+
+      const students = raw.split(/\r?\n/).map(line => {
+        const parts = line.split(/[\t,]/).map(s => s.trim());
+        return {
+          studentId: parts[0] || '',
+          studentName: parts[1] || '',
+          classroom: parts[2] || '',
+          seatNumber: parts[3] || ''
+        };
+      }).filter(s => s.studentId);
+
+      Swal.fire({ title: 'กำลังบันทึกรายชื่อ...', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+      try {
+        const res = await callGas('saveStudentsBulk', students);
+        if (!res.success) throw new Error(res.error);
+        APP_STATE.students = res.students || students;
+        document.getElementById('studentCountBadge').textContent = APP_STATE.students.length;
+        closeStudentsModal();
+        Swal.fire('สำเร็จ', res.message, 'success');
+      } catch (err) {
+        Swal.fire('ผิดพลาด', err.message, 'error');
+      }
+    }
+
+    // ==================== ฟังก์ชันเสริม ====================
+    function escapeHtml(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+    function escapeAttr(str) {
+      return escapeHtml(str).replace(/'/g, '&#39;');
+    }
+    function escapeXml(str) {
+      return escapeHtml(str).replace(/'/g, '&apos;');
+    }
+    function csvCell(val) {
+      return '"' + String(val || '').replace(/"/g, '""') + '"';
+    }
+  </script>
+</body>
+</html>
